@@ -184,7 +184,7 @@ async function startGroup(){
 }
 async function renderPages(){
   const lib=window.pdfjsLib||window['pdfjs-dist/build/pdf'];lib.GlobalWorkerOptions.workerSrc='pdf.worker.min.js';
-  const doc=await lib.getDocument({data:PDF.slice(0)}).promise;const box=$('pages');const W=Math.min(900,box.clientWidth||innerWidth-20);
+  const doc=await lib.getDocument({data:PDF.slice(0),isEvalSupported:false}).promise;const box=$('pages');const W=Math.min(900,box.clientWidth||innerWidth-20);
   for(let i=1;i<=doc.numPages;i++){const pg=await doc.getPage(i);const v1=pg.getViewport({scale:1});const dpr=Math.min(2.5,devicePixelRatio||1);const vp=pg.getViewport({scale:W/v1.width*dpr});
     const el=document.createElement('div');el.className='page';el.style.aspectRatio=`${v1.width}/${v1.height}`;const cv=document.createElement('canvas');cv.dir='ltr';cv.style.direction='ltr';cv.width=vp.width;cv.height=vp.height;el.append(cv);box.append(el);pages.push(el);
     await pg.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise;}

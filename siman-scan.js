@@ -577,7 +577,7 @@ async function pdfPages(file, onPage) {
   const lib = window.pdfjsLib || window['pdfjs-dist/build/pdf'];
   if (!lib) throw new Error('קורא ה-PDF עוד לא נטען');
   if (!lib.GlobalWorkerOptions.workerSrc) lib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
-  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
   const N = Math.min(doc.numPages, 60), out = [];
   try {
     for (let i = 1; i <= N; i++) {

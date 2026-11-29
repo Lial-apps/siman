@@ -376,7 +376,7 @@ async function open(opts){
   const P=u.body.querySelector('.s-pages');
   busy(true,'טוען את המסמך…');
   try{
-    const pdf=await pdfjs().getDocument({data:bytes.slice(0)}).promise;u.pdf=pdf;u.pages=[];
+    const pdf=await pdfjs().getDocument({data:bytes.slice(0),isEvalSupported:false}).promise;u.pdf=pdf;u.pages=[];
     const avail=Math.min(900,P.clientWidth-32);
     for(let i=1;i<=pdf.numPages;i++){const pg=await pdf.getPage(i);const v1=pg.getViewport({scale:1});const sc=avail/v1.width;const vp=pg.getViewport({scale:sc});
       const box=document.createElement('div');box.className='s-page';box.style.width=vp.width+'px';box.style.height=vp.height+'px';box.dataset.p=i-1;

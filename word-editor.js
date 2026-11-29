@@ -2356,6 +2356,8 @@ async function mount(){
   for(const box of [q('weHdr'),q('weFtr')])for(const a of box.querySelectorAll('a[href^="#__"]')){const m=/^#__([ap])(\d+)$/.exec(a.getAttribute('href'));if(!m)continue;
     a.removeAttribute('href');a.contentEditable='false';a.dataset.atom=m[2];a.classList.add(m[1]==='p'?'we-pb':'we-atom');if(m[1]==='p')a.textContent='';a.querySelectorAll('img,svg').forEach(i=>i.draggable=false);}
   for(const box of [q('weHdr'),q('weFtr')])for(const a of box.querySelectorAll('a[href^="#__"]'))a.replaceWith(...a.childNodes);
+  // a link from the file keeps only a web / mail / phone / in-page target: a javascript: or data: link in a header, footnote or the text would run on a click
+  for(const box of [body,q('weHdr'),q('weFtr'),notes])for(const a of box.querySelectorAll('a[href]'))if(!/^\s*(https?:|mailto:|tel:|#)/i.test(a.getAttribute('href')))a.removeAttribute('href');
   // an old-style (VML) picture floating inside a header table cell, like a company logo: Word keeps it inside
   // its cell and makes the row tall enough for it ("top and bottom" wrapping). Shown loose, it slid over the next row
   for(const box of [q('weHdr'),q('weFtr')])for(const g of box.querySelectorAll('svg[style*="position:absolute"],img[style*="position:absolute"]')){
