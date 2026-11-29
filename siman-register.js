@@ -28,6 +28,18 @@ function addMonths(iso, n) {
 const validMail = m => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(m);
 const cleanMail = m => String(m || '').trim().toLowerCase().slice(0, 200);
 
+// 6.9.10: the email alone no longer opens a record. The first time an email signs up (or an older record is seen
+// by a 6.9.10 app), the device gets a code of its own (tok); only its hash is kept (tokh). After that, changing,
+// counting and deleting need that code. Another device with the same email still gets its dates, but changes nothing.
+const randTok = () => { const a = new Uint8Array(24); crypto.getRandomValues(a); return btoa(String.fromCharCode(...a)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+async function hashTok(t) { const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('siman-register:' + t)); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join(''); }
+const sameText = (a, b) => { a = String(a || ''); b = String(b || ''); if (!a || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+// → 'ok' (the code matches), 'new' (the record has no code yet) or 'no'
+async function tokState(rec, tok) {
+  if (!rec || !rec.tokh) return 'new';
+  const t = String(tok || '');
+  return t && t.length <= 80 && sameText(rec.tokh, await hashTok(t)) ? 'ok' : 'no';
+}
 async function readBody(req) {
   // the app sends text/plain (also used by sendBeacon), older versions send application/json
   try { return JSON.parse(await req.text()); } catch { return null; }
@@ -56,6 +68,9 @@ export default {
       const key = 'u:' + mail;
       const old = await env.USERS.get(key, 'json');
       const now = new Date().toISOString();
+      const ts = await tokState(old, d.tok);
+      if (ts === 'no') { const t0 = old.trialStart || now; return json({ ok: true, trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
+      const tok = ts === 'new' ? randTok() : '';
       const rec = {
         ...(old || {}),
         mail,
@@ -67,8 +82,9 @@ export default {
         last: now,
         trialStart: (old && old.trialStart) || now
       };
+      if (tok) rec.tokh = await hashTok(tok);
       await env.USERS.put(key, JSON.stringify(rec));
-      return json({ ok: true, trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS) });
+      return json({ ok: true, trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS), ...(tok ? { tok } : {}) });
     }
 
     // once a day from the app: launch-period status + feature counts
@@ -82,6 +98,10 @@ export default {
       const now = new Date().toISOString();
       const day = now.slice(0, 10);
       const rec = (await env.USERS.get(key, 'json')) || { mail, first: now };
+      const ts = await tokState(rec, d.tok);
+      if (ts === 'no') { const t0 = rec.trialStart || now; return json({ ok: true, plan: rec.plan || 'launch', trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
+      const tok = ts === 'new' ? randTok() : '';
+      if (tok) rec.tokh = await hashTok(tok);
       if (!rec.trialStart) rec.trialStart = now;
       rec.last = now;
       rec.ver = String(d.ver || '').slice(0, 12);
@@ -97,7 +117,7 @@ export default {
       }
       rec.usage = usage;
       await env.USERS.put(key, JSON.stringify(rec)); // one write per user per day
-      return json({ ok: true, plan: rec.plan || 'launch', trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS) });
+      return json({ ok: true, plan: rec.plan || 'launch', trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS), ...(tok ? { tok } : {}) });
     }
 
     // account deletion from the app's settings
@@ -106,6 +126,8 @@ export default {
       const d = await readBody(req);
       const mail = cleanMail(d && d.mail);
       if (!validMail(mail)) return new Response('bad mail', { status: 400, headers: cors });
+      const rec = await env.USERS.get('u:' + mail, 'json');
+      if (rec && (await tokState(rec, d.tok)) === 'no') return json({ error: 'other device' }, 403);
       await env.USERS.delete('u:' + mail);
       return json({ ok: true });
     }

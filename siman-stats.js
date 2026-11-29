@@ -26,6 +26,15 @@ async function tables(db) {
   ]);
 }
 let ready = null;
+// 6.9.10: /ping needs no sign-in, so one address may not write to the database without end (it is shared with
+// the AI servers' daily counts). A device pings once a day; a school behind one address stays far below this.
+const hits = new Map(); let hitsHour = 0;
+function tooMany(ip) {
+  const h = Math.floor(Date.now() / 36e5);
+  if (h !== hitsHour || hits.size > 20000) { hits.clear(); hitsHour = h; }
+  const n = (hits.get(ip) || 0) + 1; hits.set(ip, n);
+  return n > 120;
+}
 
 export default {
   async fetch(req, env) {
@@ -41,6 +50,7 @@ export default {
     // once a day from the app
     if (url.pathname === '/ping' && req.method === 'POST') {
       if (!ALLOWED.includes(origin)) return new Response('forbidden', { status: 403, headers: cors });
+      if (tooMany(req.headers.get('CF-Connecting-IP') || 'unknown')) return json({ error: 'too many' }, 429);
       const id = String(body && body.id || '');
       if (!/^[a-z0-9-]{16,40}$/i.test(id)) return json({ error: 'bad id' }, 400);
       const ver = clip(body.ver, 12), platform = PLATFORMS.includes(body.platform) ? body.platform : 'other';

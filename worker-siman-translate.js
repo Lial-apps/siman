@@ -43,14 +43,16 @@ const json = (obj, status, headers) =>
 //   PASS_SECRET       Secret — the same long random text in all three workers
 //   TURNSTILE_SECRET  Secret — siman-ai only (it gives out the passes)
 //   DB                D1 binding → the siman-stats database (the counters live in their own table)
-//   LIMIT_DEVICE / LIMIT_IP / LIMIT_ALL   optional plain-text variables: units per day (defaults below; 0 = no limit)
+//   LIMIT_DEVICE / LIMIT_IP / LIMIT_ALL / LIMIT_HELPER   optional plain-text variables: units per day (defaults below; 0 = no limit)
 // While PASS_SECRET is not set, nothing changes (the worker answers as before), so the code can be pasted first.
 // ===================================================================================================
 const GUARD_HOSTS = ['lial-apps.github.io', 'siman.siman-app.workers.dev'];   // where the Turnstile check may come from
 const PASS_TTL = 6 * 3600;                                                     // a pass lasts 6 hours
-// 6.6.5: 200 / 500 (was 40 / 100: a few handwritten pages used up a whole day). Helper steps cost nothing and a
-// request that failed gives its unit back, so a printed page costs 1 and a handwritten page about 6.
-const LIMITS = { device: 200, ip: 500, all: 0, pass: 25 };                     // per day (UTC); pass = new passes per address
+// 6.6.5: 200 / 500 (was 40 / 100: a few handwritten pages used up a whole day). Helper steps do not touch this
+// share and a request that failed gives its unit back, so a printed page costs 1 and a handwritten page about 6.
+// 6.9.10: helper steps (page edges, turning, the second look) have their own, much larger share per device
+// (helper), so a person never meets it but one pass can no longer call them without end.
+const LIMITS = { device: 200, ip: 500, all: 0, pass: 25, helper: 2000 };       // per day (UTC); pass = new passes per address
 const USER_KEY_RE = /^(AIza[\w-]{30,60}|AQ\.[\w.-]{20,200})$/;
 const DAY_MSG = 'הגעת למכסה היומית של השירותים החכמים בסימן (הסיכום, התרגום והקריאה החכמה). הכלים שבמכשיר ממשיכים לעבוד כרגיל. אפשר להמשיך מחר, או להוסיף בהגדרות מפתח Gemini אישי בחינם ולהמשיך בלי הגבלה.';
 const ALL_MSG = 'השירות החכם של סימן הגיע היום למכסה הכוללת שלו. אפשר לנסות שוב מחר, או להוסיף בהגדרות מפתח Gemini אישי בחינם ולהמשיך מיד.';
@@ -84,7 +86,28 @@ async function addUsage(env, keys, w) {
   const out = await env.DB.batch(keys.map(k => st.bind(day, k, w)));
   return out.map(r => (r.results && r.results[0] && r.results[0].n) || 0);
 }
-const clientIp = req => req.headers.get('CF-Connecting-IP') || 'unknown';
+// 6.9.10: while the database does not answer, this worker copy keeps its own counts for the day, so a database
+// hiccup still does not stop the app, but it no longer means "no limits at all"
+const memUsage = new Map(); let memDay = '';
+function addMem(keys, w) {
+  const day = new Date().toISOString().slice(0, 10);
+  if (memDay !== day || memUsage.size > 50000) { memUsage.clear(); memDay = day; }
+  return keys.map(k => { const n = (memUsage.get(k) || 0) + w; memUsage.set(k, n); return n; });
+}
+// → { n: today's totals, undo() } or null (no database bound: no limits, as before)
+async function countUsage(env, keys, w) {
+  try { const n = await addUsage(env, keys, w); return n && { n, undo: () => addUsage(env, keys, -w).catch(() => {}) }; }
+  catch (_) { return { n: addMem(keys, w), undo: async () => { addMem(keys, -w); } }; }
+}
+const rawIp = req => req.headers.get('CF-Connecting-IP') || 'unknown';
+// 6.9.10: an IPv6 address is counted by its /64 (one home or phone gets a whole /64 and could change the rest freely)
+function clientIp(req) {
+  const ip = rawIp(req);
+  if (!ip.includes(':')) return ip;
+  const [a, b] = ip.toLowerCase().split('::'), head = a ? a.split(':') : [], tail = b ? b.split(':') : [];
+  const full = b === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
+  return full.slice(0, 4).map(x => x.replace(/^0+(?=.)/, '') || '0').join(':') + '::/64';
+}
 const guardFail = (status, code, message) => ({ ok: false, status, body: { error: { message, code, status, ...(code === 'DAY' || code === 'ALL' ? { quota: 'per day' } : {}) } } });
 // → { ok: true, env } (env.GEMINI_KEY may be the person's own key) or { ok: false, status, body }
 async function guard(req, env, weight = 1) {
@@ -93,17 +116,22 @@ async function guard(req, env, weight = 1) {
   if (!dev) return guardFail(401, 'PASS', PASS_MSG);
   const own = String(req.headers.get('x-user-key') || '').trim();
   if (USER_KEY_RE.test(own)) return { ok: true, env: { ...env, GEMINI_KEY: own }, own: true };
-  if (!weight) return { ok: true, env };                              // a helper step (page edges, turning, the second look): free
-  let n; const keys = ['d:' + dev, 'i:' + clientIp(req), 'all'];
-  try { n = await addUsage(env, keys, weight); } catch (_) { n = null; }   // a database hiccup does not stop the app
-  if (n) {
-    const [d, i, all] = n, ld = limitOf(env, 'device'), li = limitOf(env, 'ip'), la = limitOf(env, 'all');
-    // a request turned away is not counted either
-    if (la && all > la) { addUsage(env, keys, -weight).catch(() => {}); return guardFail(429, 'ALL', ALL_MSG); }
-    if ((ld && d > ld) || (li && i > li)) { addUsage(env, keys, -weight).catch(() => {}); return guardFail(429, 'DAY', DAY_MSG); }
+  if (!weight) {                                                     // a helper step: its own large share, not the daily one
+    const c = await countUsage(env, ['h:' + dev], 1), lh = limitOf(env, 'helper');
+    if (c && lh && c.n[0] > lh) { c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
+    return { ok: true, env };
   }
-  // refund(): the unit is given back when the request failed (Gemini busy, out of quota, too slow)
-  return { ok: true, env, refund: n ? () => addUsage(env, keys, -weight).catch(() => {}) : null };
+  const keys = ['d:' + dev, 'i:' + clientIp(req), 'all'];
+  const c = await countUsage(env, keys, weight);                     // a database hiccup does not stop the app
+  if (c) {
+    const [d, i, all] = c.n, ld = limitOf(env, 'device'), li = limitOf(env, 'ip'), la = limitOf(env, 'all');
+    // a request turned away is not counted either
+    if (la && all > la) { c.undo(); return guardFail(429, 'ALL', ALL_MSG); }
+    if ((ld && d > ld) || (li && i > li)) { c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
+  }
+  // refund(): the unit is given back when the request failed (Gemini busy, out of quota) — not when it was cut
+  // after Gemini had already worked on it (see the callers)
+  return { ok: true, env, refund: c ? c.undo : null };
 }
 // POST /pass {t: Turnstile token, dev} → {pass, ttl}   (siman-ai only)
 async function givePass(req, env) {
@@ -111,11 +139,13 @@ async function givePass(req, env) {
   let b; try { b = await req.json(); } catch (_) { b = null; }
   const dev = String(b && b.dev || ''), t = String(b && b.t || '');
   if (!/^[a-z0-9]{16,40}$/.test(dev) || !t || t.length > 2048) return { status: 400, body: { error: { message: 'bad request', code: 'PASS' } } };
-  try { const n = await addUsage(env, ['p:' + clientIp(req)], 1); if (n && limitOf(env, 'pass') && n[0] > limitOf(env, 'pass')) return guardFail(429, 'PASSDAY', PASS_MSG); } catch (_) {}
-  const form = new FormData(); form.append('secret', env.TURNSTILE_SECRET); form.append('response', t); form.append('remoteip', clientIp(req));
+  const form = new FormData(); form.append('secret', env.TURNSTILE_SECRET); form.append('response', t); form.append('remoteip', rawIp(req));
   let v = {};
   try { v = await (await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: form })).json(); } catch (_) {}
   if (!v.success || !GUARD_HOSTS.includes(v.hostname)) return { status: 401, body: { error: { message: PASS_MSG, code: 'PASS', why: v['error-codes'] || [] } } };
+  // 6.9.10: counted only after the check passed, so requests without a real check never write to the database
+  const c = await countUsage(env, ['p:' + clientIp(req)], 1), lp = limitOf(env, 'pass');
+  if (c && lp && c.n[0] > lp) return guardFail(429, 'PASSDAY', PASS_MSG);
   return { status: 200, body: await makePass(env, dev) };
 }
 // how many units a request costs (a careful reading of a page asks Gemini two or three times)

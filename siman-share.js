@@ -228,7 +228,9 @@ export default {
         const missing = doc.fields.filter(f => f.req && f.type !== 'name' && !values[f.id]);
         if (missing.length) return fail('יש שדות שעוד לא מולאו');
         for (const f of doc.fields) if (f.type === 'name') values[f.id] = { text: name };
-        const count = (await env.DOCS.list({ prefix: `r:${id}:`, limit: 1000 })).keys.length;
+        // 6.9.10: list() gives at most 1000 keys at a time, so the cap of 2000 was never reached: counted page by page
+        let count = 0, cur;
+        do { const r = await env.DOCS.list({ prefix: `r:${id}:`, limit: 1000, cursor: cur }); count += r.keys.length; cur = r.list_complete ? null : r.cursor; } while (cur && count < MAX_GROUP);
         if (count >= MAX_GROUP) return fail('הגעתם למספר החתימות המרבי בקישור הזה', 429);
         const rid = rnd(14), at = new Date().toISOString();
         const label = extra ? `${name} · ${extra}` : name;

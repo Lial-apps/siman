@@ -1353,7 +1353,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.9.10">סימן</b><span class="ver">6.9.10</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.9.11">סימן</b><span class="ver">6.9.11</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -5080,11 +5080,15 @@ applyUser();
 /* --- mandatory sign-up on first use --- */
 // optional: an address that records new users (e.g. the Cloudflare worker + '/register'). Empty = kept on this device only.
 const REGISTER_URL='https://siman-register.siman-app.workers.dev/register';
+// 6.9.10: the sign-up list gives each device a code of its own for its email; only with it can the record be
+// changed or deleted (before, the email alone was enough). Kept with the email it belongs to.
+const regTok=()=>USER.tok&&USER.tokMail===USER.mail?USER.tok:'';
+function keepRegTok(j){if(j&&typeof j.tok==='string'&&/^[\w-]{20,80}$/.test(j.tok)){USER.tok=j.tok;USER.tokMail=USER.mail;try{localStorage.setItem(USER_KEY,JSON.stringify(USER));}catch(_){}}}
 function registerUser(kind){
   if(!REGISTER_URL)return;
   const sent=()=>{USER.sent=true;try{localStorage.setItem(USER_KEY,JSON.stringify(USER));}catch(_){}};
   fetch(REGISTER_URL,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({kind,mail:USER.mail,name:USER.name,news:!!USER.news,lang:navigator.language,platform:IS_ANDROID?'android':IS_APPLE_TOUCH?'ios':IS_MAC?'mac':/Windows/i.test(UA)?'windows':'other',at:new Date().toISOString()})}).then(r=>{if(r.ok)sent();}).catch(()=>{});
+    body:JSON.stringify({kind,tok:regTok(),mail:USER.mail,name:USER.name,news:!!USER.news,lang:navigator.language,platform:IS_ANDROID?'android':IS_APPLE_TOUCH?'ios':IS_MAC?'mac':/Windows/i.test(UA)?'windows':'other',at:new Date().toISOString()})}).then(r=>{if(r.ok){sent();return r.json().then(keepRegTok,()=>{});}}).catch(()=>{});
 }
 // inside the App Store app (iPhone, iPad, Mac) sign-up is optional: Apple does not allow requiring it
 const IN_APPLE_STORE=/(^|;\s*)app-platform=iOS(%20| )App(%20| )Store/i.test(document.cookie)||new URLSearchParams(location.search).get('store')==='apple';
@@ -5134,7 +5138,9 @@ $('regForm').addEventListener('submit',e=>{
 $('setDelete').onclick=async()=>{
   if(!confirm('למחוק את החשבון שלך בסימן?\n\nהמייל יימחק מרשימת הנרשמים, והשם, המייל והחתימות השמורות יימחקו מהמכשיר. הקבצים שלך לא נפגעים.'))return;
   const mail=USER.mail;let ok=!mail||!REGISTER_URL;
-  if(!ok){try{const r=await fetch(REGISTER_URL.replace(/\/register$/,'/delete'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mail})});ok=r.ok;}catch(_){ok=false;}}
+  let other=false;
+  if(!ok){try{const r=await fetch(REGISTER_URL.replace(/\/register$/,'/delete'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({mail,tok:regTok()})});ok=r.ok;other=r.status===403;}catch(_){ok=false;}}
+  if(!ok&&other){$('setStatus').textContent='את החשבון אפשר למחוק רק מהמכשיר שבו נרשמת בסימן עם המייל הזה (או לכתוב לנו ונמחק אותו).';return;}
   if(!ok){$('setStatus').textContent='אין חיבור לאינטרנט, אז החשבון עוד לא נמחק. נסו שוב כשיש חיבור.';return;}
   try{['siman.user','siman.signatures'].forEach(k=>localStorage.removeItem(k));}catch(_){}
   USER={name:'',mail:'',cc:false,skipped:true};
@@ -5816,10 +5822,11 @@ if('launchQueue' in window){
     if(!STATUS_URL||typeof USER==='undefined'||!validMail(USER.mail||''))return;
     // once a day — and at once after an update, so the list shows the version people really use (6.2.1)
     if(usage.sent===today()&&usage.ver===APP_VER)return;
-    const counts={...usage.c};const body=JSON.stringify({mail:USER.mail,counts,ver:APP_VER,day:today()});
+    const counts={...usage.c};const body=JSON.stringify({mail:USER.mail,tok:typeof regTok==='function'?regTok():'',counts,ver:APP_VER,day:today()});
     if(beacon){if(navigator.sendBeacon&&navigator.sendBeacon(STATUS_URL,new Blob([body],{type:'text/plain'}))){usage={c:{},sent:today(),ver:APP_VER};wr(U_KEY,usage);}return;}
     fetch(STATUS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body}).then(r=>r.ok?r.json():null).then(j=>{
       if(!j)return;
+      if(typeof keepRegTok==='function')keepRegTok(j);
       const extra={};for(const k in usage.c){const v=usage.c[k]-(counts[k]||0);if(v>0)extra[k]=v;} // counts made while waiting
       usage={c:extra,sent:today(),ver:APP_VER};wr(U_KEY,usage);
       wr(T_KEY,{plan:j.plan||'free'});showTrial(); // launch-period dates from the server are no longer shown
