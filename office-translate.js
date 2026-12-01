@@ -234,6 +234,11 @@ let running = false;
 async function open(kind) {
   kind = kind || liveKind(); const e = ED[kind]; if (!e || running) return;
   const A = window[e.api]; if (!A || !A._test || typeof A._test[e.build] !== 'function') { say('התרגום לא זמין בעורך הזה'); return; }
+  // 6.10: the translation is done by the person's own Claude: without a saved key, it is connected here first
+  if (typeof loadST === 'function' && typeof window.askClaudeKey === 'function') {
+    const st = loadST();
+    if (st.provider === 'claude' && !st.hasClaudeKey && !(await window.askClaudeKey())) return;
+  }
   const target = await pickLang(e.app); if (!target) return;
   const inp = document.getElementById(e.p + 'Name');
   const base = ((inp && inp.value) || 'קובץ').trim().replace(/\.(docx|xlsx|pptx)$/i, '').replace(new RegExp('(\\s-\\s(' + Object.values(SUF).join('|') + '))+$'), '');

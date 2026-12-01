@@ -274,6 +274,7 @@ async function docxToPages(bytes,progress){
     if(document.fonts&&document.fonts.ready)await document.fonts.ready;
     await Promise.all([...host.querySelectorAll('img')].map(im=>im.complete?0:new Promise(r=>{im.onload=im.onerror=r;})));
     await nextFrame();
+    if(window.docxRtlFloats)docxRtlFloats(host); // 6.10: a floating logo in a right-to-left header stays on the page
     const secs=[...host.querySelectorAll('section.dx')];
     if(!secs.length)throw new Error('לא נמצא תוכן במסמך');
     const out=[],paras=[],plan=[];

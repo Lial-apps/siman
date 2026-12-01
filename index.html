@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.0">סימן</b><span class="ver">6.10.0</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.1">סימן</b><span class="ver">6.10.1</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -1824,6 +1824,23 @@ const S={
   size:{text:SIZES.text.def,pen:SIZES.pen.def,edit:12},textFont:'alef',textBold:false
 };
 const $=id=>document.getElementById(id);
+/* 6.10: A FLOATING PICTURE IN A RIGHT-TO-LEFT WORD PARAGRAPH (a logo in the header). Word measures its sideways
+   position from the left edge of the column; the Word viewer (docx-preview) measured it from where the picture sits
+   in the line, which in a right-to-left line is the right edge, so the logo landed outside the page and was not
+   seen. Called after a Word file is drawn (the Word editor, the desk, the conversion preview). */
+window.docxRtlFloats=root=>{
+  for(const w of root.querySelectorAll('div[style*="inline-block"][style*="relative"]')){
+    const s=w.style;if(w.dataset.rtlFix||s.width!=='0px'||s.height!=='0px'||!/pt$/.test(s.left||''))continue;
+    if(getComputedStyle(w).direction!=='rtl')continue;
+    const p=w.closest('p')||w.parentElement;if(!p||!p.offsetWidth)continue;
+    const pic=w.firstElementChild||w;
+    const pr=p.getBoundingClientRect(),k=pr.width/p.offsetWidth||1,off=parseFloat(s.left)*96/72;
+    // the picture's left edge goes to the column's left edge + the offset, as in Word
+    // (in a right-to-left line the picture grows leftwards from where it sits, so its own box is measured)
+    const move=(pr.left+off*k-pic.getBoundingClientRect().left)/k;
+    s.left=(parseFloat(s.left)+move*72/96).toFixed(2)+'pt';w.dataset.rtlFix=1;
+  }
+};
 const dpr=()=>Math.min(window.devicePixelRatio||1,2.5);
 
 /* ===================== ui helpers ===================== */
@@ -3275,7 +3292,7 @@ async function pagePicture(P){
 /* items: the texts to translate. o.pageOf[i]: the page a piece sits on (in-place PDF). o.pictures(pageIndex): its picture.
    o.pages: each item is a whole page (the "separate text" mode). Returns {res,error,lang,cost}. */
 async function claudeTrLines(items,target,o={}){
-  const st=loadST();if(!st.claudeKey)return{error:'NO_KEY'};
+  const st=loadST();if(!st.claudeKey)return{error:{error:'NO_KEY'}};
   const model=st.model,prefs=JSON.stringify(trPrefs());
   const res=items.map(()=>null);
   const masks=items.map(t=>trMask(String(t||'')));
@@ -3393,6 +3410,7 @@ function parseTr(raw){
   return m?{lang:m[1].toLowerCase().slice(0,2),text:raw.slice(m[0].length).trim()}:{lang:null,text:raw.trim()};
 }
 function errText(r){
+  if(!r||typeof r!=='object')r={error:r?String(r):''}; // 6.10: a bare code ("NO_KEY") is read too, never "undefined"
   if(r.error==='SIMAN_GUARD')return r.msg;
   if(r.error==='NO_KEY')return loadST().provider==='claude'?'צריך לחבר את Claude שלך: מדביקים מפתח בהגדרות התרגום (⚙).':'צריך להזין מפתח API בהגדרות התרגום (⚙).';
   if(r.error==='TIMEOUT')return'Claude לא ענה במשך יותר משתי דקות. בדקו את החיבור לאינטרנט ולחצו שוב "תרגום": מה שכבר תורגם לא יישלח שוב.';
@@ -3416,7 +3434,7 @@ function errText(r){
   if(r.status===403)return'הגישה נדחתה: '+r.error;
   if(r.status===429)return'יותר מדי בקשות. נסו שוב בעוד דקה.';
   if(r.status===400&&/credit|balance/i.test(r.error))return'אין מספיק קרדיט בחשבון ה-API.';
-  return'שגיאה בתרגום: '+r.error;
+  return'שגיאה בתרגום'+(r.error?': '+r.error:r.detail?': '+r.detail:'. נסו שוב בעוד רגע.');
 }
 function pageCard(i){
   let el=document.querySelector(`.tp-page[data-i="${i}"]`);
@@ -3993,6 +4011,33 @@ $('tpSaveKey').onclick=async()=>{
   ST=saveST(patch);
   openTrSettings(false);trByLine();status(uiProvider==='claude'?'Claude שלך מחובר. אפשר לתרגם.':'ההגדרות נשמרו. אפשר לתרגם.');
 };
+// 6.10: "connect your Claude" as its own window, for the Word / Excel / PowerPoint editors, where the translation
+// panel and its ⚙ are not on screen. Resolves true once a working key is saved.
+async function checkClaudeKey(key){
+  try{const r=await fetch('https://api.anthropic.com/v1/models?limit=1',{headers:{'x-api-key':key,'anthropic-version':'2026-10-21','anthropic-dangerous-direct-browser-access':'true'}});
+    return r.ok?true:r.status===401||r.status===403?false:null;}catch(_){return null;}
+}
+window.askClaudeKey=()=>new Promise(res=>{
+  const d=document.createElement('dialog');d.className='sig';d.setAttribute('aria-labelledby','ckT');
+  d.innerHTML=`<div class="sig-in" style="max-width:460px"><h2 id="ckT">מחברים את Claude שלך</h2>
+    <div class="fmt-note">${PROVIDERS.claude.help}</div>
+    <label class="field">מפתח API<input type="password" dir="ltr" autocomplete="off" placeholder="sk-ant-..."></label>
+    <p class="fmt-note" data-m role="status"></p>
+    <div class="sig-row"><span class="grow"></span><button class="btn" type="button" data-a="no">ביטול</button><button class="btn primary" type="button" data-a="ok">שמירה ותרגום</button></div></div>`;
+  bindExt(d);const inp=d.querySelector('input'),msg=d.querySelector('[data-m]'),ok=d.querySelector('[data-a=ok]');let done=false;
+  const fin=v=>{if(done)return;done=true;d.close();d.remove();res(v);};
+  d.querySelector('[data-a=no]').onclick=()=>fin(false);d.addEventListener('cancel',e=>{e.preventDefault();fin(false);});
+  ok.onclick=async()=>{
+    const key=inp.value.trim();
+    if(!/^sk-ant-/.test(key)){msg.textContent=PROVIDERS.claude.reMsg;inp.focus();return;}
+    ok.disabled=true;msg.textContent='בודק את המפתח מול Claude…';
+    const good=await checkClaudeKey(key);ok.disabled=false;
+    if(good===false){msg.textContent='Claude לא קיבל את המפתח הזה. העתיקו אותו שוב במלואו (הוא מוצג רק פעם אחת, אחרת יוצרים חדש).';return;}
+    const st=loadST();ST=saveST({provider:'claude',model:st.provider==='claude'?st.model:PROVIDERS.claude.models[0][0],apiKey:key});trByLine();fin(true);
+  };
+  inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();ok.click();}});
+  document.body.append(d);d.showModal();setTimeout(()=>inp.focus(),50);
+});
 // under the button: who translates, and a way to do it in your own Claude chat instead
 function trByLine(){
   const st=loadST();const m=(PROVIDERS[st.provider].models.find(x=>x[0]===st.model)||[])[1]||'';

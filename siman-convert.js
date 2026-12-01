@@ -1088,7 +1088,7 @@ async function preview(bytes) {
     const box = document.createElement('div');
     await window.docx.renderAsync(bytes, box, null, { className: 'cvxd', inWrapper: true, breakPages: true, ignoreLastRenderedPageBreak: true, experimental: true, renderHeaders: true, renderFooters: true, useBase64URL: true });
     box.querySelectorAll('section.cvxd').forEach(sec => sec.setAttribute('dir', 'rtl'));
-    host.innerHTML = ''; host.append(box); fitDoc();
+    host.innerHTML = ''; host.append(box); if (window.docxRtlFloats) window.docxRtlFloats(box); fitDoc();
   } catch (e) { console.warn(e); host.innerHTML = '<p class="cvx-wait">אין תצוגה מקדימה במכשיר הזה, אבל הקובץ מוכן לשמירה ולפתיחה.</p>'; }
 }
 function fitDoc() {

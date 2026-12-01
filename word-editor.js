@@ -2305,6 +2305,22 @@ const draftKey=()=>'w:'+(E.opts.name||'new');
 function startDrafts(){E.draftT=setInterval(async()=>{if(!E||!E.dirty||E.saving||E.hf||E.draftAt===E.edits)return;/* 6.8: not while a header or footer is being typed: the draft closed it under the cursor */E.draftAt=E.edits;try{const{bytes}=await buildDocx();if(E)await DRAFT.put(draftKey(),{bytes,time:Date.now(),name:fileName()});}catch(_){}},40000);}
 
 /* ------------------------------------------------------------ opening */
+// 6.10: a paragraph the file marks left-to-right (bidi = 0: an English or Russian translation of a Hebrew file) is
+// shown left-to-right. The viewer only knows how to say "right-to-left", so such paragraphs took the editor's own
+// right-to-left and showed the full stop and quotes on the wrong side.
+function ltrParas(){
+  for(const [key,ent] of E.map){
+    if(ent.ltrDone)continue;ent.ltrDone=true;
+    let p=ent.xml;
+    if(ent.kind==='tbl'){ // a table with no right-to-left mark whose text is marked left-to-right: its columns run left to right, as in Word
+      if(kid(kid(p,'tblPr'),'bidiVisual'))continue;
+      p=p.getElementsByTagNameNS(W,'p')[0];if(!p)continue;
+    }else if(ent.kind!=='p')continue;
+    const b=kid(kid(p,'pPr'),'bidi');if(!b||onOff(b))continue;
+    const dom=E.root.querySelector(`[data-src="${key}"]`);
+    if(dom&&getComputedStyle(dom).direction==='rtl')dom.dir='ltr';
+  }
+}
 function mapContainer(domC,xmlC,prefix){
   const d=[...domC.children].filter(e=>e.tagName==='P'||e.tagName==='TABLE');
   const x=kids(xmlC,'p','tbl');
@@ -2365,8 +2381,11 @@ async function mount(){
     const ml=(/margin-left:\s*([-\d.]+pt)/.exec(st)||[])[1]||'0pt',mt=(/margin-top:\s*([-\d.]+pt)/.exec(st)||[])[1]||'0pt';
     g.style.position='static';g.style.display='block';g.style.marginTop=parseFloat(mt)>0?Math.min(parseFloat(mt),12)+'pt':'0';
     g.style.marginLeft=ml;g.style.marginRight='auto';g.style.marginBottom='2pt';g.style.zIndex='auto';}
+  // 6.10: a floating logo in a right-to-left header is placed from the left edge, as in Word (it was drawn off the page)
+  if(window.docxRtlFloats)for(const box of [q('weHdr'),q('weFtr'),body])docxRtlFloats(box);
   E.map=new Map();E.mapMiss=0;
   for(const [k,pre] of [['header','h.'],['footer','f.']]){const el=hfBox(k).firstElementChild;if(el&&st.hf[k].norm)mapContainer(el,st.hf[k].norm,pre);}
+  ltrParas();
   for(const [k,ent] of E.map){const el=E.root.querySelector(`[data-src="${k}"]`);if(!el)continue;ent.html=outerSig(el);if(ent.kind==='p')ent.sig=sigOf(el);}
   E.hfOrig={header:hfHtml('header'),footer:hfHtml('footer')};E.hfClean={...E.hfOrig};
   fitHF();for(const im of [...q('weHdr').querySelectorAll('img'),...q('weFtr').querySelectorAll('img')])if(!im.complete)im.addEventListener('load',()=>{fitHF();if(E)guides();},{once:true});
@@ -2375,6 +2394,7 @@ async function mount(){
   for(const p of body.querySelectorAll('p'))if(!p.childNodes.length)p.append(document.createElement('br'));
   for(const t of body.querySelectorAll(`span.${P}-tab-stop`))t.contentEditable='false';
   mapContainer(body,st.body,'');
+  ltrParas();
   await nextFrame();
   for(const [k,ent] of E.map){if(/^[hf]\./.test(k))continue;const el=body.querySelector(`[data-src="${k}"]`);if(!el)continue;ent.html=outerSig(el);if(ent.kind==='p')ent.sig=sigOf(el);}
   ensureBlocks();
