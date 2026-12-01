@@ -900,7 +900,12 @@ dialog.conv{width:min(560px,94vw)}
 .tp-head{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line)}
 .tp-head h2{font-size:17px;margin:0;margin-inline-end:auto;font-weight:700}
 .tp-settings,.tp-main{padding:12px 14px;display:flex;flex-direction:column;gap:10px;border-bottom:1px solid var(--line)}
-.tp-settings p{margin:0;font-size:13px;color:var(--muted)}
+.tp-settings p,#tpHelp{margin:0;font-size:13px;color:var(--muted)}
+#tpHelp ol{margin:6px 0 0;padding-inline-start:20px;display:flex;flex-direction:column;gap:3px}
+#tpHelp .tp-note{margin-top:6px;font-size:12px}
+.tp-by{margin:0;font-size:12px;color:var(--muted)}
+.tp-by:empty,.tp-chat[hidden]{display:none}
+.tp-chat{align-self:flex-start;border:0;background:none;padding:2px 0;color:var(--blue);font:inherit;font-size:13px;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
 .tp-settings a{color:var(--blue)}
 .field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
 .field input,.field select{font:inherit;font-size:14px;color:var(--ink);background:var(--bar);border:1px solid var(--line);border-radius:6px;padding:7px 9px}
@@ -950,7 +955,10 @@ body:has(.tpanel:not(.hidden)) .a11y-fab{left:auto!important;right:14px!importan
 .tp-page .tt.wait{color:var(--muted);font-style:italic}
 .tp-page .tt.err{color:var(--danger)}
 .tp-foot{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px;border-top:1px solid var(--line)}
-@media (max-width:720px){.tpanel{position:fixed;inset:auto 0 0 0;width:100%;height:70vh;border-inline-start:0;border-top:1px solid var(--line);z-index:10;box-shadow:var(--shadow)}}
+@media (max-width:720px){.tpanel{position:fixed;inset:auto 0 0 0;width:100%;height:70vh;border-inline-start:0;border-top:1px solid var(--line);z-index:10;box-shadow:var(--shadow)}
+  /* 6.10: on a phone the whole panel scrolls, and it ends above the bottom bar: the "תרגום" button was hidden behind it */
+  .tpanel{overflow-y:auto;overscroll-behavior:contain}.tpanel>*{flex-shrink:0}.tpanel .tp-results{flex:none;overflow:visible}.tpanel::after{content:"";flex:none;height:72px}
+  html.v7.v7-doc .tpanel{bottom:calc(66px + env(safe-area-inset-bottom,0px));height:calc(70vh - 66px)}}
 
 .toast{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom,0px));inset-inline-start:50%;transform:translateX(50%);background:var(--ink);color:var(--bar);padding:10px 18px;border-radius:8px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:20;max-width:90vw}
 .toast.show{opacity:1}
@@ -1353,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.9.11">סימן</b><span class="ver">6.9.11</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.0">סימן</b><span class="ver">6.10.0</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -1521,11 +1529,11 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 
   <section class="tp-settings hidden" id="tpSettings">
     <div class="seg" role="group" aria-label="שירות תרגום">
+      <button class="segp" data-provider="claude" aria-pressed="true">Claude שלי · מומלץ</button>
       <button class="segp" data-provider="builtin" aria-pressed="false">מובנה · בלי מפתח</button>
-      <button class="segp" data-provider="gemini" aria-pressed="true">מפתח Gemini אישי</button>
-      <button class="segp" data-provider="claude" aria-pressed="false">Claude · בתשלום</button>
+      <button class="segp" data-provider="gemini" aria-pressed="false">Gemini אישי</button>
     </div>
-    <p id="tpHelp"></p>
+    <div id="tpHelp"></div>
     <label class="field" id="tpKeyWrap">מפתח API
       <input type="password" id="tpKey" autocomplete="off" dir="ltr"></label>
     <label class="field" id="tpModelWrap">מודל
@@ -1558,6 +1566,8 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
       <button class="btn hidden" id="tpStop">עצירה</button>
     </div>
     <p class="tp-status" id="tpStatus" role="status"></p>
+    <p class="tp-by" id="tpBy"></p>
+    <button type="button" class="tp-chat" id="tpChat" title="פותח צ'אט חדש ב-Claude עם הנחיה מוכנה. מצרפים שם את הקובץ.">או: לתרגם בצ'אט של Claude שלי ←</button>
   </section>
 
   <div class="tp-results" id="tpResults"></div>
@@ -2105,7 +2115,7 @@ function editEl(P,a){
   const e=document.createElement('div');e.className='et';e.spellcheck=false;e.dir='auto';
   try{e.contentEditable='plaintext-only';}catch(_){e.contentEditable='true';}
   if(e.contentEditable!=='plaintext-only')e.contentEditable='true';
-  const style=()=>Object.assign(e.style,{fontSize:a.size*S.zoom+'px',lineHeight:a.lh*S.zoom+'px',color:a.color,fontWeight:a.bold?700:400,fontFamily:cssFont(a.font),textAlign:a.align==='justify'?'justify':a.align,whiteSpace:a.rects.length===1?'pre':'pre-wrap'});
+  const style=()=>Object.assign(e.style,{fontSize:a.size*S.zoom+'px',lineHeight:a.lh*S.zoom+'px',color:a.color,fontWeight:a.bold?700:400,fontFamily:cssFont(a.font),textAlign:a.align==='justify'?'justify':a.align,whiteSpace:a.rects.length===1&&!a.wrap?'pre':'pre-wrap'});
   style();e.textContent=a.text;a._style=style;
   let before=null;
   e.addEventListener('focus',()=>{before=histStr();S.lastEdit=a.id;syncFontUI();});
@@ -2668,7 +2678,7 @@ async function buildPdf(){
         const f=await getFont(a.font,a.bold),w=a.x1-a.x0;let k=0;
         for(const para of a.text.split('\n')){
           // a single original line stays a single line (no wrapping), like in the source
-          const lines=a.rects.length===1?[para]:wrapLines(para,f,a.size,w);const dir=paraDir(para,a.dir);
+          const lines=a.rects.length===1&&!a.wrap?[para]:wrapLines(para,f,a.size,w);const dir=paraDir(para,a.dir);
           lines.forEach((ln,j)=>{drawAligned(pg,ln,{x0:a.x0+a.dx,w,y:a.base+a.dy-k*a.lh,font:f,size:a.size,color:hexRgb(a.color),dir,align:a.align,justify:j<lines.length-1});k++;});
         }
       }
@@ -2834,7 +2844,14 @@ function status(msg,err){const s=$('tpStatus');s.textContent=msg;s.classList.tog
 function ruleInPx(data,w,X0,X1,Y0,Y1){
   X0=Math.max(0,Math.floor(X0));X1=Math.ceil(X1);Y0=Math.max(0,Math.floor(Y0));Y1=Math.ceil(Y1);const H=Y1-Y0+1;
   if(H<3||X1<X0)return false;
-  for(let x=X0;x<=X1&&x<w;x++){let d=0;for(let y=Y0;y<=Y1;y++){const i=(y*w+x)*4;if(data[i]*.3+data[i+1]*.59+data[i+2]*.11<150)d++;}if(d>=H*.7)return true;}
+  // 6.10: a rule is a column that stands out from the background around it. Before, any dark column counted,
+  // so on a dark band (a blue header or footer with white letters) every gap looked like a table border and
+  // one line was cut into pieces that were translated apart.
+  const lum=(x,y)=>{const i=(y*w+x)*4;return data[i]*.3+data[i+1]*.59+data[i+2]*.11;};
+  const all=[];for(let x=X0;x<=X1&&x<w;x++)for(let y=Y0;y<=Y1;y+=2)all.push(lum(x,y));
+  if(!all.length)return false;
+  all.sort((a,b)=>a-b);const bg=all[all.length>>1];
+  for(let x=X0;x<=X1&&x<w;x++){let d=0;for(let y=Y0;y<=Y1;y++)if(Math.abs(lum(x,y)-bg)>60)d++;if(d>=H*.7)return true;}
   return false;
 }
 async function ruleMap(P){
@@ -2862,7 +2879,10 @@ async function pageLines(P){
   if(P.lines)return P.lines;
   const tc=await P.page.getTextContent({disableCombineTextItems:true});
   const raw=tc.items.filter(it=>'str' in it&&it.str&&it.str.trim());
-  if(raw.some(it=>Math.abs(it.transform[1])>.01||Math.abs(it.transform[2])>.01)){P.lines=null;P.tilted=raw;return null;}
+  {const tilt=it=>Math.abs(it.transform[1])>.01||Math.abs(it.transform[2])>.01;const nt=raw.filter(tilt).length;
+    if(nt>raw.length*.2){P.lines=null;P.tilted=raw;return null;}
+    // 6.10: a few tilted pieces (a diagonal "DRAFT" watermark, a vertical margin label) stay as they are; the page's own lines are still read
+    if(nt){const keep=raw.filter(it=>!tilt(it));raw.length=0;raw.push(...keep);}}
   const all=raw.map(it=>({s:it.str,x:it.transform[4],y:it.transform[5],w:it.width,h:Math.abs(it.transform[3])||it.height||10,font:it.fontName}));
   all.sort((a,b)=>b.s.length-a.s.length||b.w-a.w);
   const items=[],byRow=new Map();
@@ -3028,7 +3048,11 @@ function trGood(src,tr,target){
   const all=n(src,TR_LETTERS);if(all<3)return true;
   const want=TR_SCRIPT[target]||TR_SCRIPT.en;
   if(n(src,want)/all>.6)return true; // already in the target language
-  return n(tr,want)/(n(tr,TR_LETTERS)||1)>.5;
+  if(n(tr,want)/(n(tr,TR_LETTERS)||1)>.5)return true;
+  // 6.10: a piece with a web address, an e-mail or an English name keeps those letters: it is translated when
+  // most of the letters that were not in the target's alphabet are gone and the target's letters are there
+  const other=t=>n(t,TR_LETTERS)-n(t,want);
+  return n(tr,want)>=2&&other(tr)<=other(src)*.6;
 }
 function parseNumbered(raw){
   const out={};let last=null;
@@ -3045,6 +3069,7 @@ const TR_RULES=['Translate the way a professional human translator would: fluent
 const TR_HEAD=intro=>[intro||'',...TR_RULES,
   'Translate each numbered line separately. Start every line of your answer with its [number] marker, exactly like the input, and return the same count of lines. Do not merge, split or skip lines.'].filter(Boolean).join('\n')+'\n';
 async function trLines(items,target,o={}){
+  if(loadST().provider==='claude')return claudeTrLines(items,target,o); // 6.10: your own Claude translates the whole document at once
   const res=items.map(()=>null);
   const todo=items.map((t,i)=>i).filter(i=>/\p{L}/u.test(items[i]||''));
   const tell=()=>{if(o.progress)o.progress(res.filter(Boolean).length/Math.max(1,todo.length));};
@@ -3126,7 +3151,8 @@ trGlossUI();
 // translating the document a second time, or after switching modes, is instant and costs nothing of the daily share
 const TR_CACHE=new Map();
 async function callTranslate(text,target){
-  if(window.cloudGate&&!cloudGate('tr'))throw new Error(CLOUD_REG_MSG);
+  // the sign-up is for סימן's own translation server; with your own Claude or Gemini key nothing goes through it
+  if(window.cloudGate&&loadST().provider==='builtin'&&!cloudGate('tr'))throw new Error(CLOUD_REG_MSG);
   const ck=target+'\u0001'+JSON.stringify(trPrefs())+'\u0001'+text;
   if(TR_CACHE.has(ck))return{...TR_CACHE.get(ck)};
   const mk=trMask(text);text=mk.text;
@@ -3148,6 +3174,175 @@ async function callTranslate0(text,target){
   if(target==='he'||target==='ar'){const p=parseTr(r.raw);r={...r,raw:(p.lang?`LANG: ${p.lang}\n---\n`:'')+fixScripts(p.text,target,text)};}
   return r;
 }
+/* =====================================================================
+   6.10 — TRANSLATION WITH YOUR OWN CLAUDE
+   Each person connects their own Claude (an API key from platform.claude.com, kept only on this device
+   and sent only to Anthropic). Claude gets the whole document at once, like in a chat: all of its text
+   for context, a picture of every page it translates (so it sees the logo, the table, which line is a
+   heading), and the pieces to translate as a numbered list. It answers in a fixed JSON shape, so every
+   translation goes back to its own place in the original design.
+   ===================================================================== */
+const CLAUDE_URL='https://api.anthropic.com/v1/messages';
+// $ per million tokens: input, output (Anthropic list prices)
+const CLAUDE_PRICE={'claude-opus-5-5':[4,20],'claude-sonnet-5-5':[2,10],'claude-haiku-5-5':[.1,.5]};
+const CLAUDE_STYLE={
+  he:'Write natural, modern Israeli Hebrew as a native editor would, with correct gender and agreement, no niqqud, Hebrew punctuation and gershayim (״ ׳) where customary.',
+  en:'Write natural, polished English as a native professional would.',
+  ru:'Write natural, modern literary Russian as a native professional translator would: correct cases, aspect and agreement, «ёлочки» quotation marks, the formal «Вы» when the text addresses the reader (letters, forms, notices), dates and units in Russian style (for example «1 июля 2026 г.»).',
+  ar:'Write Modern Standard Arabic as a native professional translator would, with Arabic punctuation (، ؛ ؟).',
+  fr:'Write natural French as a native professional translator would, with French typography (« », a space before : ; ? !) and «vous» when addressing the reader.',
+  es:'Write natural, neutral Spanish as a native professional translator would, with ¿ ¡ and «usted» when addressing the reader formally.'
+};
+function claudeSystem(target){
+  const L=(TR_LANG[target]||TR_LANG.he).n;
+  return [`You are a senior professional translator. You translate documents into ${L} at the level of a published, professionally edited translation.`,
+  'You receive the full text of the document for context, often pictures of its pages, and a JSON list of segments to translate. A segment is one piece of the page as it is laid out: a heading, a paragraph, a line, a table cell, a label, a caption, a header or footer.',
+  'Rules:',
+  `- Translate meaning, tone and register faithfully into fluent, idiomatic ${L}. Never word by word. ${CLAUDE_STYLE[target]||''}`,
+  '- Read the whole document first. Use it (and the page pictures) to choose the right sense of every word, keep terms consistent, and give headings, labels, table headers and form fields their standard short form.',
+  '- The layout may cut a sentence over several segments (a line break, a cell, a column). Translate the sentence as a whole and put in each segment the part that belongs in its place, so that the segments read correctly one after the other. Do not merge segments, do not leave one out, do not move content to another segment.',
+  '- Keep every translation about as compact as the original allows: it goes back into the same place on the page.',
+  `- People, places and organizations: write them the way they are customarily written in ${L} (transliterate into its alphabet, or use the established ${L} name). Keep numbers, amounts, dates, times, phone numbers, e-mail and web addresses, codes and IDs exactly; adapt only words around them.`,
+  '- Quotations from the Bible or the prayer book take their accepted translation.',
+  `- A segment that is already in ${L}, or holds only a name, number, code or address, comes back unchanged.`,
+  '- Keep line breaks that are inside a segment.',
+  '- Answer only with the JSON: "lang" is the ISO 639-1 code of the document\'s main source language, and "t" has one entry for every segment, in the same order: {"i": its id, "s": its translation}.'
+  ].join('\n')+(trExtra(target)?'\n'+trExtra(target):'');
+}
+const CLAUDE_SCHEMA={type:'object',additionalProperties:false,required:['lang','t'],properties:{lang:{type:'string'},
+  t:{type:'array',items:{type:'object',additionalProperties:false,required:['i','s'],properties:{i:{type:'integer'},s:{type:'string'}}}}}};
+const claudeHasFallback=m=>/^claude-(opus|sonnet)-5-5$/.test(m); // Haiku has no server-side fallback model
+// one streamed request; the answer text, the stop reason and the token use come back
+async function claudeStream(body,key,o={}){
+  const ctrl=new AbortController();let idle=null,timedOut=false;const kick=()=>{clearTimeout(idle);idle=setTimeout(()=>{timedOut=true;ctrl.abort();},150000);};
+  const stopped=()=>timedOut?{error:'TIMEOUT'}:{error:'STOPPED'}; // 2.5 minutes with no answer is a timeout, not the stop button
+  const iv=setInterval(()=>{if((TR.running&&TR.stop)||(o.stop&&o.stop()))ctrl.abort();},300);
+  const headers={'content-type':'application/json','x-api-key':key,'anthropic-version':'2026-10-21','anthropic-dangerous-direct-browser-access':'true'};
+  if(claudeHasFallback(body.model)){headers['anthropic-beta']='server-side-fallback-2026-07-01';body={...body,fallbacks:'default'};}
+  try{
+    for(let attempt=0;;attempt++){
+      kick();
+      let r;
+      try{r=await fetch(CLAUDE_URL,{method:'POST',headers,body:JSON.stringify({...body,stream:true}),signal:ctrl.signal});}
+      catch(e){if(ctrl.signal.aborted)return stopped();if(attempt<2){await sleep(2000*(attempt+1));continue;}return{error:'NETWORK',detail:String(e)};}
+      if(ctrl.signal.aborted)return stopped();
+      if(!r.ok){
+        const d=await r.json().catch(()=>({}));const msg=(d.error&&d.error.message)||('HTTP '+r.status);
+        if([429,500,502,503,529].includes(r.status)&&attempt<4){
+          const wait=Math.min(60,parseFloat(r.headers.get('retry-after'))||8*(attempt+1));
+          status(r.status===429?`הגעת למגבלת הקצב של חשבון Claude. ממתין ${Math.round(wait)} שניות…`:`Claude עמוס כרגע, ממתין ${Math.round(wait)} שניות…`);
+          for(let w=wait*1000;w>0;w-=500){if(ctrl.signal.aborted)return stopped();await sleep(500);}
+          continue;
+        }
+        return{error:msg,status:r.status,claude:true,type:d.error&&d.error.type};
+      }
+      const rd=r.body.getReader(),dec=new TextDecoder();let buf='',text='',stop=null,usage={},err=null;
+      while(true){
+        let chunk;try{chunk=await rd.read();}catch(e){if(ctrl.signal.aborted)return stopped();return{error:'NETWORK',detail:String(e)};}
+        if(chunk.done)break;kick();
+        buf+=dec.decode(chunk.value,{stream:true});
+        let k;while((k=buf.indexOf('\n\n'))>=0){
+          const ev=buf.slice(0,k);buf=buf.slice(k+2);
+          const line=ev.split('\n').find(l=>l.startsWith('data:'));if(!line)continue;
+          let d;try{d=JSON.parse(line.slice(5));}catch(_){continue;}
+          if(d.type==='message_start'&&d.message&&d.message.usage)Object.assign(usage,d.message.usage);
+          // the server's backup model took over after a refusal: its answer starts again from the beginning
+          else if(d.type==='content_block_start'&&d.content_block&&d.content_block.type==='fallback')text='';
+          else if(d.type==='content_block_delta'&&d.delta&&d.delta.type==='text_delta'){text+=d.delta.text;if(o.onText)o.onText(text.length);}
+          else if(d.type==='message_delta'){if(d.delta&&d.delta.stop_reason)stop=d.delta.stop_reason;if(d.usage)Object.assign(usage,d.usage);}
+          else if(d.type==='error')err=d.error||{};
+        }
+      }
+      if(err){if(['overloaded_error','api_error'].includes(err.type)&&attempt<4){status('Claude עמוס כרגע, מנסה שוב…');await sleep(6000*(attempt+1));continue;}
+        return{error:err.message||err.type||'ERROR',status:err.type==='overloaded_error'?529:0,claude:true};}
+      return{text,stop,usage};
+    }
+  }finally{clearTimeout(idle);clearInterval(iv);}
+}
+function claudeCost(model,u){
+  const p=CLAUDE_PRICE[model];if(!p||!u)return 0;
+  return((u.input_tokens||0)*p[0]+(u.cache_creation_input_tokens||0)*p[0]*1.25+(u.cache_read_input_tokens||0)*p[0]*.1+(u.output_tokens||0)*p[1])/1e6;
+}
+// a page as a picture for Claude (JPEG, long side about 1400 px)
+async function pagePicture(P){
+  try{const v1=P.page.getViewport({scale:1});const sc=Math.min(2,1400/Math.max(v1.width,v1.height));
+    const vp=P.page.getViewport({scale:sc});const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
+    const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
+    await P.page.render({canvasContext:ctx,viewport:vp}).promise;
+    const u=c.toDataURL('image/jpeg',.82);c.width=c.height=0;return u.slice(u.indexOf(',')+1);}
+  catch(e){console.warn('page picture',e);return null;}
+}
+/* items: the texts to translate. o.pageOf[i]: the page a piece sits on (in-place PDF). o.pictures(pageIndex): its picture.
+   o.pages: each item is a whole page (the "separate text" mode). Returns {res,error,lang,cost}. */
+async function claudeTrLines(items,target,o={}){
+  const st=loadST();if(!st.claudeKey)return{error:'NO_KEY'};
+  const model=st.model,prefs=JSON.stringify(trPrefs());
+  const res=items.map(()=>null);
+  const masks=items.map(t=>trMask(String(t||'')));
+  const ck=i=>'C\u0001'+model+'\u0001'+target+'\u0001'+prefs+'\u0001'+items[i];
+  const todo=[];
+  items.forEach((t,i)=>{if(!/\p{L}/u.test(t||''))return;const c=TR_CACHE.get(ck(i));if(c&&c.s)res[i]=c.s;else todo.push(i);});
+  const total=Math.max(1,todo.length);let doneN=0,lang=null,cost=0,error=null,refused=false;
+  const tell=()=>{if(o.progress)o.progress(Math.min(1,doneN/total));};
+  // the whole document as context: sent once at the start of every request, so Anthropic caches it
+  const ctxText=(o.context||items.join('\n')).slice(0,400000);
+  const ctxBlock={type:'text',text:`<document>\n${ctxText}\n</document>`,cache_control:{type:'ephemeral'}};
+  // requests of about 9,000 characters of source text, kept on whole pages where possible
+  const parts=[];let cur=[],len=0;
+  for(const i of todo){const L=items[i].length;
+    const newPage=o.pageOf&&cur.length&&o.pageOf[i]!==o.pageOf[cur[cur.length-1]];
+    if(cur.length&&(len+L>9000||(newPage&&len>6000)||cur.length>=220)){parts.push(cur);cur=[];len=0;}
+    cur.push(i);len+=L;}
+  if(cur.length)parts.push(cur);
+  const runPart=async(pt,withPictures,last)=>{
+    const content=[ctxBlock];
+    if(withPictures&&o.pageOf&&o.pictures){
+      const pages=[...new Set(pt.map(i=>o.pageOf[i]))].slice(0,8);
+      for(const pg of pages){const b64=await o.pictures(pg);if(b64){content.push({type:'text',text:`Picture of page ${pg+1}:`});content.push({type:'image',source:{type:'base64',media_type:'image/jpeg',data:b64}});}}
+    }
+    const segs=pt.map(i=>o.pageOf?{i,page:o.pageOf[i]+1,text:masks[i].text}:{i,text:masks[i].text});
+    content.push({type:'text',text:(o.intro?o.intro+'\n':'')+(o.pages?'Each segment is a whole page; keep its line breaks and paragraph structure.\n':'')+
+      `Translate these ${segs.length} segments into ${(TR_LANG[target]||TR_LANG.he).n}:\n`+JSON.stringify(segs)});
+    const est=pt.reduce((t,i)=>t+items[i].length,0);
+    const r=await claudeStream({model,max_tokens:Math.min(64000,Math.max(8000,Math.round(est*2.2)+4000)),system:claudeSystem(target),
+      output_config:{effort:'medium',format:{type:'json_schema',schema:CLAUDE_SCHEMA}},messages:[{role:'user',content}]},st.claudeKey,{stop:o.stop,onText:n=>{if(o.progress)o.progress(Math.min(.99,(doneN+Math.min(pt.length,pt.length*n/(est*1.15+40)))/total));}});
+    if(r.error)return r;
+    cost+=claudeCost(model,r.usage);
+    // a refused or cut answer is not the end: its pieces are sent again later in smaller groups
+    if(r.stop==='refusal'){refused=true;return null;}
+    let d=null;try{d=JSON.parse(r.text);}catch(_){const m=/\{[\s\S]*\}/.exec(r.text||'');try{d=m&&JSON.parse(m[0]);}catch(__){}}
+    if(!d||!Array.isArray(d.t))return null;
+    if(d.lang&&!lang)lang=String(d.lang).toLowerCase().slice(0,2);
+    const want=new Set(pt);
+    for(const e of d.t){const i=+e.i;if(!want.has(i)||typeof e.s!=='string')continue;
+      let s=masks[i].un(e.s).replace(BIDI_MARKS,'').trim();
+      if(target==='he'||target==='ar')s=fixScripts(s,target,items[i]);
+      const src=String(items[i]).trim();
+      // a web address, an e-mail, a code or a short name may rightly come back as it was
+      const keep=s===src&&(last||/^\S+$/.test(src)||src.split(/\s+/).length<=3)&&!foreignWords(src,target).length; // sent alone and still unchanged: Claude means it (a long name or an address)
+      if(s&&(keep||trGood(items[i],s,target))){res[i]=s;TR_CACHE.set(ck(i),{s});}}
+    doneN+=pt.length;tell();return null;
+  };
+  // three requests at a time
+  const queue=parts.slice();
+  const worker=async()=>{while(queue.length&&!error&&!(o.stop&&o.stop())&&!(TR.running&&TR.stop)){const pt=queue.shift();const e=await runPart(pt,true);if(e)error=e;}};
+  await Promise.all([worker(),worker(),worker()]);
+  // what came back missing is sent again, in smaller requests, without pictures
+  for(const size of [40,6,1]){
+    if(error||(o.stop&&o.stop())||(TR.running&&TR.stop))break;
+    const left=todo.filter(i=>!res[i]);if(!left.length)break;
+    for(let k=0;k<left.length&&!error;k+=size){const e=await runPart(left.slice(k,k+size),false,size===1);if(e)error=e;}
+  }
+  if(TR_CACHE.size>600)[...TR_CACHE.keys()].slice(0,TR_CACHE.size-600).forEach(k=>TR_CACHE.delete(k));
+  TR.cost=(TR.cost||0)+cost;
+  tell();
+  if(error&&error.error==='STOPPED')error=null;
+  if(!error&&todo.some(i=>!res[i])&&!(o.stop&&o.stop())&&!(TR.running&&TR.stop))error=refused?{error:'REFUSAL'}:{error:'EMPTY'};
+  if(error&&!res.some(Boolean))return{error,cost};
+  return{res,error,lang,cost};
+}
+// "how much did this cost" — shown after a translation with your own Claude
+const costNote=()=>TR.cost>0?` עלות משוערת בחשבון Claude שלך: ${TR.cost<.01?'פחות מ-1 סנט':'$'+TR.cost.toFixed(2)}.`:'';
 // 5.9.6: a translation request that hangs (a weak phone connection) ends after 90 seconds, and "עצירה" ends it at once
 function fetchT(u,o={},ms=90000){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),ms),iv=setInterval(()=>{if(TR.running&&TR.stop)c.abort();},300);   // 6.8: "stop" belongs to a translation that runs here; left on from an earlier file it cut every translation inside the Word, Excel and PowerPoint editors
@@ -3158,11 +3353,11 @@ async function callTranslateOnce(text,target,second){
   if(st.provider!=='builtin'&&!key)return{error:'NO_KEY'};
   try{
     if(st.provider==='claude'){
-      const r=await fetchT('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
-        body:JSON.stringify({model:st.model,max_tokens:8000,system:trSystem(target),messages:[{role:'user',content:`<page>\n${text}\n</page>`}]})});
-      const d=await r.json().catch(()=>({}));
-      if(!r.ok)return{error:(d.error&&d.error.message)||('HTTP '+r.status),status:r.status};
-      return{raw:(d.content||[]).filter(b=>b.type==='text').map(b=>b.text).join('')};
+      const r=await claudeStream({model:st.model,max_tokens:Math.max(8000,Math.round(text.length*2.2)+4000),system:trSystem(target),output_config:{effort:'medium'},messages:[{role:'user',content:`<page>\n${text}\n</page>`}]},key);
+      if(r.error)return r;
+      TR.cost=(TR.cost||0)+claudeCost(st.model,r.usage);
+      if(r.stop==='refusal')return{error:'REFUSAL'};
+      return r.text?{raw:r.text}:{error:'EMPTY'};
     }
     const url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(st.model)}:generateContent`;
     const body=JSON.stringify({systemInstruction:{parts:[{text:trSystem(target)}]},contents:[{role:'user',parts:[{text:`<page>\n${text}\n</page>`}]}],generationConfig:{temperature:0.2,maxOutputTokens:16384}});
@@ -3199,11 +3394,24 @@ function parseTr(raw){
 }
 function errText(r){
   if(r.error==='SIMAN_GUARD')return r.msg;
-  if(r.error==='NO_KEY')return'צריך להזין מפתח API בהגדרות התרגום (⚙).';
+  if(r.error==='NO_KEY')return loadST().provider==='claude'?'צריך לחבר את Claude שלך: מדביקים מפתח בהגדרות התרגום (⚙).':'צריך להזין מפתח API בהגדרות התרגום (⚙).';
+  if(r.error==='TIMEOUT')return'Claude לא ענה במשך יותר משתי דקות. בדקו את החיבור לאינטרנט ולחצו שוב "תרגום": מה שכבר תורגם לא יישלח שוב.';
+  if(r.error==='STOPPED')return'התרגום נעצר.';
+  if(r.error==='REFUSAL')return'Claude סירב לתרגם את הקטע הזה. אפשר לנסות שוב, או לבחור מודל אחר בהגדרות התרגום (⚙).';
+  if(r.claude){
+    if(r.status===401)return'Claude לא קיבל את המפתח. בדקו שהעתקתם אותו במלואו מ-platform.claude.com, או צרו מפתח חדש (⚙).';
+    if(r.status===403)return'למפתח הזה אין הרשאה למודל שנבחר. בחרו מודל אחר בהגדרות התרגום (⚙).';
+    if(r.status===400&&/credit|balance|billing/i.test(r.error))return'נגמר הקרדיט בחשבון Claude שלך. מוסיפים קרדיט בהגדרות החיוב (Billing) באתר platform.claude.com.';
+    if(r.status===404)return'המודל שנבחר לא זמין בחשבון שלך. בחרו מודל אחר בהגדרות התרגום (⚙).';
+    if(r.status===413)return'המסמך גדול מדי לבקשה אחת. נסו לתרגם עמוד אחד בכל פעם ("היקף" ← "העמוד הנוכחי").';
+    if(r.status===429)return'הגעת למגבלת הקצב של חשבון Claude שלך. נסו שוב בעוד דקה.';
+    if(r.status===529||r.status>=500)return'Claude עמוס כרגע. נסו שוב בעוד כמה דקות.';
+    return'שגיאה מ-Claude: '+r.error;
+  }
   if(r.error==='NETWORK')return'אין חיבור לאינטרנט. התרגום דורש חיבור.';
   if(r.error==='DAILY_LIMIT')return'נגמרה המכסה היומית החינמית של Gemini. היא מתאפסת מחר בסביבות 10:00 בבוקר.';
   if(r.error==='RATE_LIMIT')return'Gemini עמוס כרגע. נסו שוב בעוד דקה.';
-  if(r.error==='EMPTY')return'התקבלה תשובה ריקה לעמוד הזה. נסו לתרגם אותו שוב.';
+  if(r.error==='EMPTY')return loadST().provider==='claude'?'חלק מהטקסט לא חזר מהתרגום. לוחצים שוב "תרגום" כדי להשלים רק את מה שחסר.':'התקבלה תשובה ריקה לעמוד הזה. נסו לתרגם אותו שוב.';
   if(r.status===401)return'המפתח נדחה ('+r.error+'). בדקו שהעתקתם אותו במלואו, או צרו מפתח חדש.';
   if(r.status===403)return'הגישה נדחתה: '+r.error;
   if(r.status===429)return'יותר מדי בקשות. נסו שוב בעוד דקה.';
@@ -3236,57 +3444,163 @@ function fitEdit(a){ // shrink until the text fits the original number of lines 
     a.size=Math.round(a.size*.92*10)/10;a.lh*=.92;
   }
 }
+/* 6.10 — ROOM FOR A LONGER TRANSLATION. A translation is often longer than the original (Russian, French…).
+   Before, it was squeezed into the exact box of the original words and came out tiny. Now the page is looked at
+   as a picture: the translation may grow sideways and downwards into space that is really empty (same color as
+   its background, no letters, lines, logo or picture), and only shrinks when there is no room left. */
+async function roomMap(P){
+  const vp=P.page.getViewport({scale:1.5});const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
+  const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
+  try{await P.page.render({canvasContext:ctx,viewport:vp}).promise;}catch(_){}
+  const m={vp,w:c.width,h:c.height,data:ctx.getImageData(0,0,c.width,c.height).data};c.width=c.height=0;return m;
+}
+function roomFor(rm,u,bgHex,lim){
+  const bg=[1,3,5].map(k=>{const v=parseInt((bgHex||'#ffffff').slice(k,k+2),16);return isNaN(v)?255:v;});
+  const d=rm.data,W=rm.w,H=rm.h,k=rm.vp.scale;
+  const ink=(x,y)=>{const i=(y*W+x)*4;return Math.abs(d[i]-bg[0])+Math.abs(d[i+1]-bg[1])+Math.abs(d[i+2]-bg[2])>80;};
+  const top=Math.max(...u.lines.map(l=>l.y1)),bot=u.y0;
+  const[ax,ay]=rm.vp.convertToViewportPoint(u.x0,top),[bx,by]=rm.vp.convertToViewportPoint(u.x1,bot);
+  const X0=Math.max(0,Math.round(Math.min(ax,bx))),X1=Math.min(W-1,Math.round(Math.max(ax,bx))),Y0=Math.max(0,Math.round(Math.min(ay,by))),Y1=Math.min(H-1,Math.round(Math.max(ay,by)));
+  const bandA=Math.min(Y1,Y0+2),bandB=Math.max(bandA,Y1-2),pad=Math.max(3,u.size*.5*k);
+  const colInk=x=>{let n=0;for(let y=bandA;y<=bandB;y++)if(ink(x,y)&&++n>=2)return true;return false;};
+  // page coordinates → pixels through the viewport (a page whose box does not start at 0 would shift otherwise)
+  const pxX=x=>rm.vp.convertToViewportPoint(x,0)[0];
+  const minX=Math.max(0,Math.round(Math.min(pxX(lim.x0),pxX(lim.x1)))),maxX=Math.min(W-1,Math.round(Math.max(pxX(lim.x0),pxX(lim.x1))));
+  let L=X0,hitL=false;for(let x=X0-2;x>=minX;x--){if(colInk(x)){L=x+pad;hitL=true;break;}L=x;}
+  let R=X1,hitR=false;for(let x=X1+2;x<=maxX;x++){if(colInk(x)){R=x-pad;hitR=true;break;}R=x;}
+  L=Math.min(L,X0);R=Math.max(R,X1);
+  // downwards, under the widest span the translation might use
+  const rowInk=(y,a,b)=>{let n=0;for(let x=a;x<=b;x++)if(ink(x,y)&&++n>=2)return true;return false;};
+  const vpad=Math.max(2,u.size*.3*k);
+  const maxY=Math.min(H-1,Math.round(H-lim.bottom*k));let B=Y1;
+  for(let y=Y1+2;y<=maxY;y++){if(rowInk(y,Math.round(L),Math.round(R))){B=y-vpad;break;}B=y;}
+  B=Math.max(B,Y1);
+  // and upwards: the empty space above can take part of a longer translation too
+  const minY=Math.max(0,Math.round(lim.bottom*k));let T=Y0;
+  for(let y=Y0-2;y>=minY;y--){if(rowInk(y,Math.round(L),Math.round(R))){T=y+vpad;break;}T=y;}
+  T=Math.min(T,Y0);
+  const toPdfX=x=>rm.vp.convertToPdfPoint(x,0)[0],toPdfY=y=>rm.vp.convertToPdfPoint(0,y)[1];
+  return{L:Math.min(u.x0,toPdfX(L)),R:Math.max(u.x1,toPdfX(R)),bottom:Math.min(u.y0,toPdfY(B)),top:Math.max(top,toPdfY(T)),boxed:hitL&&hitR};
+}
+// where the translated piece goes, how wide, in how many lines and at what size
+function layoutTr(a,u,room,target,lim){
+  const D=trRtl(target)?'R':'L',start=D==='R'?'right':'left',size0=a.size,lh0=a.lh,n0=u.lines.length;
+  const area=Math.max(1,lim.x1-lim.x0),cw=room.R-room.L,cx=(u.x0+u.x1)/2;
+  const narrow=cw<area*.5||(room.boxed&&cw<area*.85); // a table cell, a box, a column: the piece lives inside it
+  const fits=(x0,x1,size,lines)=>{const w=x1-x0;if(lines<=1)return!/\n/.test(a.text)&&measureW(a.text,a.font,a.bold,size)<=w*1.02;return wrapCount(a.text,a.font,a.bold,size,w)<=lines;};
+  const up=size=>Math.max(0,(room.top||0)-(a.base+size*.92)); // empty space above the first line
+  const linesFor=size=>{const lh=lh0*size/size0;return Math.max(1,Math.floor((a.base-room.bottom-size*.25+up(size))/lh)+1);};
+  const need=measureW(a.text,a.font,a.bold,size0)*1.04;
+  // a single line is centered when it sits in the middle of the page (a title) or of its cell (a table header)
+  const centered=u.align==='center'||(n0===1&&(narrow?Math.abs(cx-(room.L+room.R)/2)<cw*.06&&u.x0-room.L>2&&room.R-u.x1>2:Math.abs(cx-(lim.x0+lim.x1)/2)<area*.03&&(u.x1-u.x0)<area*.8));
+  let x0,x1,align,asPara=false;
+  if(centered){const h=Math.max((u.x1-u.x0)/2,Math.min(need/2,cx-room.L,room.R-cx));x0=cx-h;x1=cx+h;align='center';}
+  else if(n0>1){x0=room.L;x1=room.R;align=u.align==='justify'?'justify':start;asPara=true;}      // a paragraph: its full width, in the new language's direction
+  else if(narrow){x0=room.L;x1=room.R;align=start;}                                               // inside a cell: the new language's side of the cell
+  else if(u.align==='left'||(u.align!=='right'&&u.dir==='L')){x0=u.x0;x1=Math.max(u.x1,Math.min(room.R,u.x0+need));align='left';}   // a line in open space keeps its place
+  else{x1=u.x1;x0=Math.min(u.x0,Math.max(room.L,u.x1-need));align='right';}
+  // the original number of lines first, then more lines into the empty space around it, and only then a smaller size
+  let size=size0,lines=Math.max(n0,1);
+  const toPara=()=>{if(lines>1&&n0===1&&!asPara){ // a single line that has to wrap becomes a small paragraph
+    asPara=true;if(centered){const h=Math.min(cx-room.L,room.R-cx);x0=cx-h;x1=cx+h;}else{x0=room.L;x1=room.R;align=start;}}};
+  if(!fits(x0,x1,size,lines)){
+    lines=Math.max(n0,linesFor(size));toPara();
+    while(!fits(x0,x1,size,lines)&&size>size0*.55){size=Math.round(size*.94*10)/10;lines=Math.max(n0,linesFor(size));toPara();}
+  }
+  a.x0=x0;a.x1=x1;a.align=align;a.size=size;a.lh=lh0*size/size0;a.wrap=lines>1;
+  // when the lines below are not enough, the whole piece moves up into the empty space above it
+  if(a.wrap){const used=Math.max(n0,Math.min(lines,wrapCount(a.text,a.font,a.bold,size,x1-x0)));
+    const lack=(used-1)*a.lh-(a.base-room.bottom-size*.25);if(lack>0)a.dy=Math.min(lack,up(size));}
+}
 async function translateInPlace(){
   const idx=$('tpScope').value==='cur'?[currentPageIndex()]:S.pages.map((_,i)=>i);
-  TR.running=true;TR.stop=false;$('tpGo').disabled=true;$('tpStop').classList.remove('hidden');
+  TR.running=true;TR.stop=false;TR.cost=0;$('tpGo').disabled=true;$('tpStop').classList.remove('hidden');
   $('tpResults').innerHTML='';$('tpFoot').classList.add('hidden');$('tpFmt').classList.add('hidden');
-  const target=TR.target;let pagesDone=0,pieces=0,failed=null,noText=0;const doc=S.doc;   // 6.6.1: another file opened meanwhile → stop, never write into it
+  const target=TR.target;let pagesDone=0,pieces=0,failed=null,noText=0,rotated=0,partial=false;const doc=S.doc,pages=S.pages;   // 6.6.1: another file opened meanwhile → stop, never write into it
   const fontsReady=document.fonts?Promise.all(Object.keys(FONTS).filter(k=>k!=='alef').flatMap(k=>[`400 12px "SF-${k}"`,`700 12px "SF-${k}"`].map(f=>document.fonts.load(f)))).catch(()=>{}):Promise.resolve();
   await fontsReady;
   snapshot();
   try{
+    // 1) every page is read first. A page with no text (scanned) or with a scrambled text layer is read with OCR.
+    const units=[],pagesOf=new Set(),ocrPages=new Set();
     for(const i of idx){
-      if(TR.stop||failed||S.doc!==doc)break;
-      const P=S.pages[i];
-      if((P.page.rotate||0)%360)continue;
-      const blocks=await pageBlocks(P);if(S.doc!==doc)break;
+      if(TR.stop||S.doc!==doc)break;
+      const P=pages[i];
+      if((P.page.rotate||0)%360){rotated++;continue;}
+      status(`קורא את עמוד ${i+1}…`);
+      let blocks=await pageBlocks(P);if(S.doc!==doc)break;
+      const scrambled=!P.ocr&&blocks&&blocks.length&&(pageGarbled(P.lines)||textQuality(P.lines||[])<.6);
+      if(!P.ocr&&(!blocks||!blocks.length||scrambled)){
+        status(`מזהה את הטקסט בעמוד ${i+1}…`);
+        tessLog=m=>{if(m.status==='recognizing text')status(`מזהה את הטקסט בעמוד ${i+1}… ${Math.round((m.progress||0)*100)}%`);};
+        try{if(await ocrPage(P))blocks=await pageBlocks(P);else if(scrambled)blocks=null;}catch(e){console.warn('ocr',e);if(scrambled)blocks=null;}
+        tessLog=null;
+        if(P.ocr)setDirty(true);
+      }
+      if(S.doc!==doc)break;
       if(!blocks||!blocks.length){noText++;continue;}
-      const units=blocks.filter(b=>/[A-Za-z\u0590-\u05FF\u0400-\u04FF\u0600-\u06FF]/.test(b.text)&&!S.anns.some(a=>sameBlock(a,b,P)));
-      // send the page in numbered pieces so every translation goes back to its own place
-      const chunks=[];let cur=[],len=0;
-      for(const u of units){if(cur.length&&len+u.text.length>5000){chunks.push(cur);cur=[];len=0;}cur.push(u);len+=u.text.length+8;}
-      if(cur.length)chunks.push(cur);
-      for(const ch of chunks){
-        if(TR.stop)break;
-        status(`מתרגם עמוד ${i+1}…`);
-        const R=await trLines(ch.map(u=>u.text),target,{intro:'This is one page of a PDF document.',stop:()=>TR.stop});
+      if(P.ocr)ocrPages.add(i);
+      for(const u of blocks)if(/[A-Za-zÀ-ɏ֐-׿Ѐ-ӿ؀-ۿ]/.test(u.text)&&!S.anns.some(a=>sameBlock(a,u,P))){units.push({u,i,P});pagesOf.add(i);}
+    }
+    if(TR.stop||S.doc!==doc)throw'stop';
+    if(!units.length)throw'none';
+    // 2) the whole document goes to translation at once, so every piece is translated with its context
+    const pics={};const st=loadST();
+    const context=[...pagesOf].map(i=>`--- page ${i+1} ---\n`+units.filter(x=>x.i===i).map(x=>x.u.text).join('\n')).join('\n');
+    const R=await trLines(units.map(x=>x.u.text),target,{
+      intro:'These segments are the text pieces of a PDF document, in reading order. Each translation goes back to the exact place of its piece on the page, in the original design.'+(ocrPages.size?' Some pages were read with OCR and may have reading mistakes: look at the page picture and translate what is really written there.':''),
+      context,pageOf:units.map(x=>x.i),
+      pictures:st.provider==='claude'&&pagesOf.size<=40?(pg=>pics[pg]||(pics[pg]=S.doc===doc?pagePicture(pages[pg]):Promise.resolve(null))):null,
+      stop:()=>TR.stop||S.doc!==doc,progress:f=>status(`מתרגם את המסמך… ${Math.round(f*100)}%`)});
+    if(S.doc!==doc)throw'stop';
+    if(R.error&&!R.res)failed=R.error;else if(R.error){failed=R.error;partial=true;}
+    // 3) every translation goes into its own place on the page
+    if(R.res){
+      const byPage=new Map();units.forEach((x,k)=>{if(R.res[k]){if(!byPage.has(x.i))byPage.set(x.i,[]);byPage.get(x.i).push({...x,t:R.res[k]});}});
+      for(const[i,list]of byPage){
         if(S.doc!==doc)break;
-        if(R.error&&!R.res){failed=R.error;break;}
-        if(R.error)failed=R.error;
-        ch.forEach((u,k)=>{
-          const t=R.res[k];if(!t)return;
+        const P=pages[i];status(`מסדר את התרגום בעמוד ${i+1}…`);
+        const ls=P.lines||[],v=P.page.view;
+        const lim={x0:Math.max(v[0]+18,Math.min(...ls.map(l=>l.x0))),x1:Math.min(v[2]-18,Math.max(...ls.map(l=>l.x1))),bottom:28};
+        let rm=null;try{rm=await roomMap(P);}catch(e){console.warn('room',e);}
+        if(S.doc!==doc)break;   // another file was opened meanwhile: nothing is written into it
+        const taken=[]; // the space translations above already took, so two pieces never grow into the same gap
+        const clampRoom=(room,u)=>{for(const b of taken){
+          if(b.x1<=room.L||b.x0>=room.R)continue;
+          if(b.bottom>=u.lines[0].y1-.5)room.top=Math.min(room.top,b.bottom-1);           // above this piece
+          else if(b.top<=u.y0+.5)room.bottom=Math.max(room.bottom,b.top+1);               // below it
+          else if(b.x1<=u.x0)room.L=Math.max(room.L,b.x1+2);else if(b.x0>=u.x1)room.R=Math.min(room.R,b.x0-2);}
+          room.top=Math.max(room.top,u.lines[0].y1);room.bottom=Math.min(room.bottom,u.y0);room.L=Math.min(room.L,u.x0);room.R=Math.max(room.R,u.x1);return room;};
+        for(const{u,t}of list){
           const{bg,fg}=sampleColors(P,u);const fn=fontNameOf(P,u.font);
           const a={id:S.nextId++,type:'edit',page:i,rects:u.lines.map(l=>[l.x0,l.y0,l.x1,l.y1]),x0:u.x0,x1:u.x1,base:u.base,size:Math.round(u.size*10)/10,lh:u.lh,
             dir:paraDir(t,trRtl(target)?'R':'L'),align:u.align,font:(TR_LANG[target]&&TR_LANG[target].font)||(P.ocr?'heebo':guessFont(fn.name)),bold:fn.bold||/bold|black|heavy|semibold/i.test(fn.name)||u.lines.some(l=>l.bold),color:fg,bg,text:t,orig:u.text,dx:0,dy:0,tr:true};
-          fitEdit(a);S.anns.push(a);pieces++;
-        });
+          if(rm)layoutTr(a,u,clampRoom(roomFor(rm,u,bg,lim),u),target,lim);else fitEdit(a);
+          {const n=a.wrap?wrapCount(a.text,a.font,a.bold,a.size,a.x1-a.x0):1;const b0=a.base+a.dy;
+            taken.push({x0:Math.min(a.x0,u.x0),x1:Math.max(a.x1,u.x1),top:Math.max(b0+a.size*.92,u.lines[0].y1),bottom:Math.min(b0-(n-1)*a.lh-a.size*.25,u.y0)});}
+          S.anns.push(a);pieces++;
+        }
+        rm=null;drawAnns(P);pagesDone++;
       }
-      if(S.doc!==doc)break;
-      drawAnns(P);pagesDone++;
     }
-  }catch(e){failed={error:String(e.message||e)};}
+  }catch(e){if(e!=='stop'&&e!=='none'){console.error(e);failed={error:String(e&&e.message||e)};}}
+  tessLog=null;
   TR.running=false;$('tpGo').disabled=false;$('tpStop').classList.add('hidden');
   if(S.doc!==doc)return;
   if(pieces)setDirty(true);
-  if(failed)status(errText(failed),true);
-  else if(!pieces&&noText)status('לא נמצא טקסט. אם המסמך סרוק: "עמודים" ← "זיהוי טקסט (OCR)" ואז לתרגם שוב.',true);
-  else status(`התרגום הוצב בתוך המסמך (${pieces} קטעים ב-${pagesDone} עמודים). אפשר לתקן כל קטע בכלי "עריכה", ואז "שמירה".`);
+  if(failed&&!pieces){status(errText(failed),true);if(failed.error==='NO_KEY'||failed.status===401)openTrSettings(true);}
+  else if(!pieces&&TR.stop)status('התרגום נעצר.');
+  else if(!pieces&&noText)status('לא נמצא טקסט בעמודים, וגם זיהוי הטקסט (OCR) לא מצא. בדקו שיש חיבור לאינטרנט ונסו שוב.',true);
+  else if(!pieces&&rotated)status('העמודים האלה מסובבים, ותרגום בתוך מסמך עוד לא עובד בעמוד מסובב. אפשר לבחור "אופן התרגום" ← "כטקסט נפרד".',true);
+  else if(!pieces)status('לא נמצא טקסט לתרגום.',true);
+  else status(`התרגום הוצב בתוך המסמך (${pieces} קטעים ב-${pagesDone} עמודים), בעיצוב המקורי. אפשר לתקן כל קטע בכלי "עריכה", ואז "שמירה".`+(rotated?` ${rotated===1?'עמוד מסובב אחד לא תורגם':rotated+' עמודים מסובבים לא תורגמו'} (אותם אפשר לתרגם "כטקסט נפרד").`:'')+(partial?' חלק מהקטעים לא תורגמו: '+errText(failed):'')+costNote(),partial||!!rotated);
 }
 async function runTranslate(){
   if(TR.running||!S.doc)return;
   const st=await getSettingsSafe();
   if(TR.target==='none'){await loadOwnText();return;}
-  if(!st.hasKey){openTrSettings(true);status('צריך להזין מפתח API לפני התרגום.',true);return;}
+  if(!st.hasKey){openTrSettings(true);status(st.provider==='claude'?'כדי לתרגם עם Claude שלך, מדביקים כאן פעם אחת את המפתח שלך.':'צריך להזין מפתח API לפני התרגום.',true);return;}
+  TR.cost=0;
   if(S.office&&S.office.kind==='docx'){await translateOfficeDocx();return;}
   if(S.office){status('תרגום קובצי Excel עוד לא נתמך. אפשר לשמור כ-PDF, לפתוח אותו ולתרגם.',true);return;}
   if($('tpMode').value==='inplace'){await translateInPlace();return;}
@@ -3295,6 +3609,29 @@ async function runTranslate(){
   if($('tpScope').value==='all'){$('tpResults').innerHTML='';TR.pages=[];}
   idx.forEach(pageCard);
   let done=0,failed=null;const target=TR.target;const doc=S.doc;
+  if(st.provider==='claude'){
+    // 6.10: with Claude, all the pages go together, so each one is translated knowing the whole document
+    const texts=[];
+    for(const i of idx){let t='';try{t=await pageText(i);}catch(e){console.warn('page text',e);}texts.push(t);
+      if(t.replace(/\s/g,'').length<2){const el=pageCard(i);el.textContent='אין טקסט בעמוד הזה. אם הוא סרוק: "עמודים" ← "זיהוי טקסט (OCR)", ואז לתרגם שוב.';el.className='tt err';TR.pages[i]={text:'',target};}
+      else pageCard(i).textContent='מתרגם…';}
+    let R={error:null,res:[]};
+    try{R=await trLines(texts,target,{pages:true,intro:'Each segment is one whole page of the document.',context:texts.map((t,k)=>`--- page ${idx[k]+1} ---\n${t}`).join('\n'),
+      stop:()=>TR.stop||S.doc!==doc,progress:f=>status(`מתרגם ${idx.length===1?'את העמוד':idx.length+' עמודים'}… ${Math.round(f*100)}%`)});}
+    catch(e){console.error(e);R={error:{error:String(e&&e.message||e)}};}
+    finally{TR.running=false;$('tpGo').disabled=false;$('tpStop').classList.add('hidden');}
+    if(S.doc!==doc)return;
+    if(R.lang&&!TR.langFromApi){TR.langFromApi=R.lang;$('tpLang').textContent=LANG_HE[R.lang]||R.lang;}
+    idx.forEach((i,k)=>{if(!texts[k]||texts[k].replace(/\s/g,'').length<2)return;const el=pageCard(i);
+      if(!/\p{L}/u.test(texts[k])){TR.pages[i]={text:texts[k],target};renderTT(el,i);done++;return;} // only numbers: nothing to translate, the page stays as it is
+      const t=R.res&&R.res[k];
+      if(t){TR.pages[i]={text:cleanText(t),target};renderTT(el,i);done++;}else{el.textContent=R.error?errText(R.error):'העמוד הזה לא תורגם. נסו שוב.';el.className='tt err';}});
+    if(R.error&&!done){status(errText(R.error),true);if(R.error.error==='NO_KEY'||R.error.status===401)openTrSettings(true);}
+    else if(TR.stop)status(`נעצר. תורגמו ${done} עמודים.`);
+    else status(`התרגום הושלם (${done} עמודים).`+(R.error?' חלק מהעמודים לא תורגמו: '+errText(R.error):'')+costNote(),!!R.error);
+    $('tpFoot').classList.toggle('hidden',!TR.pages.some(p=>p&&p.text));$('tpFmt').classList.toggle('hidden',!TR.pages.some(p=>p&&p.text));
+    return;
+  }
   const queue=idx.slice();
   const worker=async()=>{
     while(queue.length&&!TR.stop&&!failed&&S.doc===doc){
@@ -3421,9 +3758,19 @@ async function translateOfficeDocx(){
     }
     const head='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n';
     for(const{path,dom}of parts){setTableDir(dom,rtl);zip.file(path,head+new XMLSerializer().serializeToString(dom.documentElement));}
+    // 6.10: the document's own defaults follow the new direction too. A Hebrew file says "right to left" once for the
+    // whole document; Word reads each paragraph's own mark, but other viewers (and the one in סימן) kept the Russian
+    // or English text right-to-left, with its quote marks and full stops on the wrong side.
+    const sf=zip.file('word/styles.xml');
+    if(sf){const sd=new DOMParser().parseFromString(await sf.async('string'),'application/xml');
+      if(!sd.getElementsByTagName('parsererror').length){
+        const els=n=>[...sd.getElementsByTagNameNS(W_NS,n)];
+        if(!rtl){els('bidi').forEach(e=>e.parentNode.removeChild(e));els('rtl').forEach(e=>e.parentNode.removeChild(e));els('bidiVisual').forEach(e=>e.parentNode.removeChild(e));}
+        else{const d=els('pPrDefault')[0];if(d){let pp=wKid(d,'pPr');if(!pp){pp=wEl(sd,'pPr');d.append(pp);}if(!wKid(pp,'bidi'))wInsert(pp,wEl(sd,'bidi'),P_AFTER_BIDI);}}
+        zip.file('word/styles.xml',head+new XMLSerializer().serializeToString(sd.documentElement));}}
     const bytes=await zip.generateAsync({type:'uint8array',compression:'DEFLATE'});
     const name=`${S.office.base} - ${(TR_LANG[target]||TR_LANG.he).suf}.docx`;
-    msg=`התרגום הושלם (${n} פסקאות${n<units.length?`, ${units.length-n} לא תורגמו`:''}). זה קובץ Word חדש: אפשר לסמן ולחתום, ובשמירה לבחור Word או PDF.`;
+    msg=`התרגום הושלם (${n} פסקאות${n<units.length?`, ${units.length-n} לא תורגמו`:''}). זה קובץ Word חדש: אפשר לסמן ולחתום, ובשמירה לבחור Word או PDF.`+costNote();
     setDirty(false);
     await openFile(new File([bytes],name,{type:OFFICE_MIME.docx}));
     if(S.office){S.office.plain=true;$('tpLang').textContent=LANG_HE[target];setTarget(rtl?'en':'he');}
@@ -3584,15 +3931,21 @@ const PROVIDERS={
   gemini:{help:'תרגום חינמי באמצעות Google Gemini. יוצרים מפתח בחינם, בלי כרטיס אשראי, ב-<a href="https://aistudio.google.com/apikey" data-ext>aistudio.google.com/apikey</a>. עם מפתח אישי, גם הסיכום, השאלות והקריאה החכמה משתמשים במכסה שלך, בלי המגבלה היומית של סימן. במסלול החינמי Google רשאית להשתמש בטקסט לשיפור המודלים, לכן לא מומלץ למסמכים רגישים.',
     ph:'AQ.…',re:/^(AQ\.|AIza)/,reMsg:'מפתח Gemini מתחיל ב-AQ. (או ב-AIza במפתחות ישנים)',
     models:[['gemini-flash-latest','Gemini Flash — איכות טובה'],['gemini-flash-lite-latest','Gemini Flash-Lite — מהיר, מכסה גדולה יותר']]},
-  claude:{help:'תרגום באיכות הגבוהה ביותר באמצעות Claude. דורש מפתח בתשלום מ-<a href="https://console.anthropic.com/settings/keys" data-ext>console.anthropic.com</a>.',
-    ph:'sk-ant-...',re:/^sk-ant-/,reMsg:'מפתח Claude מתחיל ב-sk-ant-',
-    models:[['claude-haiku-5-5','Claude Haiku 5.5 — מהיר וחסכוני'],['claude-sonnet-5-5','Claude Sonnet 5.5 — איכות גבוהה יותר']]}
+  // 6.10: each person translates with their own Claude. The key stays on this device and goes only to Anthropic.
+  claude:{help:`<p>התרגום הכי מדויק: Claude מקבל את כל המסמך יחד עם תמונה של כל עמוד, מתרגם כמו מתרגם מקצועי, והתרגום נכנס לעיצוב המקורי (לוגו, צבעים, טבלאות).</p>
+    <ol><li>נכנסים ל-<a href="https://platform.claude.com/settings/keys" data-ext>platform.claude.com</a> עם חשבון Claude שלך.</li>
+    <li>לוחצים <b>Create Key</b>, ומעתיקים את המפתח. הוא מתחיל באותיות <bdi>sk-ant</bdi>.</li>
+    <li>מדביקים כאן ושומרים. פעם אחת בלבד.</li></ol>
+    <p class="tp-note">החיוב הוא לפי שימוש, בחשבון שלך ב-Claude (מסמך של כמה עמודים עולה בדרך כלל סנטים בודדים). מנוי Pro לחוד ו-API לחוד; במנויי Max, Ultra ו-Team יש קרדיט חודשי ל-API, שמחברים בהגדרות החיוב (Billing) של claude.ai. המפתח נשמר רק במכשיר הזה ונשלח רק ל-Anthropic.</p>`,
+    ph:'sk-ant-...',re:/^sk-ant-/,reMsg:'מפתח Claude מתחיל באותיות ⁦sk-ant⁩. העתיקו אותו שוב במלואו.',
+    models:[['claude-opus-5-5','Claude Opus 5.5 — הכי מדויק (מומלץ)'],['claude-sonnet-5-5','Claude Sonnet 5.5 — מהיר יותר, זול יותר'],['claude-haiku-5-5','Claude Haiku 5.5 — הכי מהיר וזול']]}
 };
 // translation settings live only in this browser (localStorage)
 function loadST(){
   let c={};try{c=JSON.parse(localStorage.getItem('siman.settings')||'{}');}catch(_){}
-  let provider=c.provider==='claude'?'claude':c.provider==='gemini'?'gemini':(TRANSLATE_URL?'builtin':'gemini');
-  if(provider==='builtin'&&!TRANSLATE_URL)provider='gemini';
+  // 6.10: Claude is the translator. Someone who chose the built-in service or Gemini before keeps that choice.
+  let provider=c.provider==='builtin'?'builtin':c.provider==='gemini'?'gemini':'claude';
+  if(provider==='builtin'&&!TRANSLATE_URL)provider='claude';
   const model=provider==='builtin'?'default':(provider==='claude'?c.claudeModel:c.geminiModel)||PROVIDERS[provider].models[0][0];
   return{...c,provider,model,hasKey:provider==='builtin'||!!(provider==='claude'?c.claudeKey:c.geminiKey),hasGeminiKey:!!c.geminiKey,hasClaudeKey:!!c.claudeKey};
 }
@@ -3605,7 +3958,7 @@ function saveST(patch){
   try{localStorage.setItem('siman.settings',JSON.stringify(c));}catch(_){}
   return loadST();
 }
-let ST=null;let uiProvider='gemini';
+let ST=null;let uiProvider='claude';
 async function getSettingsSafe(){ST=loadST();return ST;}
 function bindExt(root){root.querySelectorAll('[data-ext]').forEach(a=>{a.target='_blank';a.rel='noopener';});}
 function showProvider(pv){
@@ -3628,13 +3981,35 @@ $('tpSaveKey').onclick=async()=>{
   const has=uiProvider==='builtin'||(uiProvider==='gemini'?ST.hasGeminiKey:ST.hasClaudeKey);
   if(uiProvider!=='builtin'&&key&&!P.re.test(key)){status(P.reMsg,true);return;}
   if(!key&&!has){status('הדביקו מפתח API לפני השמירה.',true);return;}
+  // 6.10: a new Claude key is checked with Anthropic right away (a free request), so a wrong key shows now, not mid-translation
+  if(uiProvider==='claude'&&key){
+    const b=$('tpSaveKey');b.disabled=true;status('בודק את המפתח מול Claude…');
+    let ok=null;
+    try{const r=await fetch('https://api.anthropic.com/v1/models?limit=1',{headers:{'x-api-key':key,'anthropic-version':'2026-10-21','anthropic-dangerous-direct-browser-access':'true'}});ok=r.ok?true:r.status===401||r.status===403?false:null;}catch(_){}
+    b.disabled=false;
+    if(ok===false){status('Claude לא קיבל את המפתח הזה. העתיקו אותו שוב במלואו מ-platform.claude.com (הוא מוצג רק פעם אחת, אחרת יוצרים חדש).',true);return;}
+  }
   const patch={provider:uiProvider,model};if(key)patch.apiKey=key;
   ST=saveST(patch);
-  openTrSettings(false);status('ההגדרות נשמרו. אפשר לתרגם.');
+  openTrSettings(false);trByLine();status(uiProvider==='claude'?'Claude שלך מחובר. אפשר לתרגם.':'ההגדרות נשמרו. אפשר לתרגם.');
+};
+// under the button: who translates, and a way to do it in your own Claude chat instead
+function trByLine(){
+  const st=loadST();const m=(PROVIDERS[st.provider].models.find(x=>x[0]===st.model)||[])[1]||'';
+  $('tpBy').textContent=st.provider==='claude'?(st.hasClaudeKey?`מתרגם: Claude שלך · ${m.split(' — ')[0]}`:'מתרגם: Claude שלך (עוד לא מחובר: ⚙)'):st.provider==='gemini'?'מתרגם: Gemini עם המפתח שלך':'מתרגם: השירות המובנה של סימן';
+}
+trByLine();
+$('tpChat').onclick=async()=>{
+  const t=(TR_LANG[TR.target]||TR_LANG.he).n;const kind=S.office?({docx:'Word',xlsx:'Excel',pptx:'PowerPoint'}[S.office.kind]||'Word'):'PDF';
+  const prompt=`Translate the attached document into ${t}, at the level of a professional human translator: fluent, natural, faithful to the meaning and tone, with consistent terminology.
+Then give me the translated document as a ${kind} file that looks exactly like the original: the same logo and pictures, colors, fonts, sizes, layout, tables, headers and footers, the same number of pages. Only the text changes${trRtl(TR.target)?' (right-to-left)':''}. Keep names, numbers, dates, phone numbers and addresses exact.`;
+  try{await navigator.clipboard.writeText(prompt);}catch(_){}
+  window.open('https://claude.ai/new?q='+encodeURIComponent(prompt),'_blank','noopener');
+  status(`נפתח צ'אט חדש ב-Claude עם ההנחיה (היא גם הועתקה). שם מצרפים את הקובץ "${S.name}" (📎) ושולחים. זה משתמש במנוי Claude שלך, בלי מפתח.`);
 };
 $('tpSettingsBtn').onclick=()=>openTrSettings($('tpSettings').classList.contains('hidden'));
 bindExt(document);
-$('trBtn').onclick=()=>{const p=$('tpanel');const show=p.classList.contains('hidden');p.classList.toggle('hidden',!show);
+$('trBtn').onclick=()=>{const p=$('tpanel');const show=p.classList.contains('hidden');p.classList.toggle('hidden',!show);if(show)trByLine();
   if(show&&$('tpLang').textContent==='בודק…')detect();setTimeout(fitWidth,0);};
 $('tpClose').onclick=()=>{$('tpanel').classList.add('hidden');setTimeout(fitWidth,0);};
 document.querySelectorAll('.segb[data-target]').forEach(b=>b.onclick=()=>setTarget(b.dataset.target));
@@ -3798,7 +4173,7 @@ function textGarbled(t){const x=String(t||'');return RE_GARB.test(x)&&(x.match(n
 function pageGarbled(lines){const l=(lines||[]).filter(x=>x.text&&x.text.trim().length>2);if(!l.length)return false;return l.filter(x=>textGarbled(x.text)).length/l.length>=.3;}
 function textQuality(lines){
   const toks=lines.flatMap(l=>l.text.split(/\s+/)).filter(t=>t.length>=2);if(!toks.length)return 0;
-  const good=toks.filter(t=>/^[\u05D0-\u05EA"'׳״-]+[.,:;!?)]*$/.test(t)&&/[\u05D0-\u05EA]{2}/.test(t)||/^[A-Za-z\u00C0-\u00FF]{2,}[.,:;!?]?$/.test(t)&&/[aeiouyàâäéèêëîïôöûùüÿáíóú]/i.test(t)||/^[\u0400-\u04FF]{2,}[.,:;!?)]*$/.test(t)||/^[\u0600-\u06FF]{2,}[.,:;!?)\u060C\u061F]*$/.test(t)||/^[\d.,:\/%-]+$/.test(t)).length;
+  const good=toks.filter(t=>/^[\u05D0-\u05EA"'׳״-]+[.,:;!?)]*$/.test(t)&&/[\u05D0-\u05EA]{2}/.test(t)||/^[A-Za-z\u00C0-\u024F]{2,}[.,:;!?]?$/.test(t)&&/[aeiouyàâäéèêëîïôöûùüÿáíóúąęıőűůěýåæøœ]/i.test(t)||/^[\u0400-\u04FF]{2,}[.,:;!?)]*$/.test(t)||/^[\u0600-\u06FF]{2,}[.,:;!?)\u060C\u061F]*$/.test(t)||/^[\d.,:\/%-]+$/.test(t)).length;
   return good/toks.length;
 }
 async function runOCR(idx){

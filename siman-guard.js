@@ -30,12 +30,12 @@ function device() {
   }
   return d;
 }
-// the person's own Gemini key, only when they chose Gemini with their own key in the settings
+// the person's own Gemini key, when they saved one in the settings (6.10: it keeps helping the smart features also after the translation moved to their own Claude)
 function ownKey() {
   try {
     const c = JSON.parse(rd('siman.settings') || '{}');
     const k = String(c.geminiKey || '').trim();
-    return c.provider === 'gemini' && /^(AIza|AQ\.)/.test(k) ? k : '';
+    return c.provider !== 'builtin' && /^(AIza|AQ\.)/.test(k) ? k : '';
   } catch (_) { return ''; }
 }
 function saved() {

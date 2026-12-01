@@ -8,8 +8,8 @@
    Translating into Hebrew or Arabic turns the paragraphs right-to-left (and back for
    English, Russian, French and Spanish).
    The translated file opens in a new tab next to the original, which is not changed.
-   Uses the app's translation service (callTranslate in index.html): siman-translate for
-   Hebrew/English, siman-ai for the other languages.
+   Uses the app's translation (trLines in index.html): since 6.10 the person's own Claude, which gets
+   the whole file at once; the built-in service or Gemini when chosen in the translation settings.
    API: window.OFFICE_TR = { open(kind), translateBytes(kind, bytes, target, progress) }
    ===================================================================== */
 (() => {
@@ -34,6 +34,7 @@ const liveKind = () => Object.keys(ED).find(k => document.getElementById(ED[k].i
 // the element order Word expects inside a paragraph's / run's properties
 const PPR = ['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr', 'suppressLineNumbers', 'pBdr', 'shd', 'tabs', 'suppressAutoHyphens', 'kinsoku', 'wordWrap', 'overflowPunct', 'topLinePunct', 'autoSpaceDE', 'autoSpaceDN', 'bidi', 'adjustRightInd', 'snapToGrid', 'spacing', 'ind', 'contextualSpacing', 'mirrorIndents', 'suppressOverlap', 'jc', 'textDirection', 'textAlignment', 'textboxTightWrap', 'outlineLvl', 'divId', 'cnfStyle', 'rPr', 'sectPr', 'pPrChange'];
 const RPR = ['rStyle', 'rFonts', 'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'noProof', 'snapToGrid', 'vanish', 'webHidden', 'color', 'spacing', 'w', 'kern', 'position', 'sz', 'szCs', 'highlight', 'u', 'effect', 'bdr', 'shd', 'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath'];
+const TBLPR = ['tblStyle', 'tblpPr', 'tblOverlap', 'bidiVisual', 'tblStyleRowBandSize', 'tblStyleColBandSize', 'tblW', 'jc', 'tblCellSpacing', 'tblInd', 'tblBorders', 'shd', 'tblLayout', 'tblCellMar', 'tblLook', 'tblCaption', 'tblDescription', 'tblPrChange'];
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const kids = (el, name) => [...el.childNodes].filter(n => n.nodeType === 1 && n.nodeName === name);
 const kid = (el, name) => kids(el, name)[0] || null;
@@ -106,7 +107,9 @@ function wordDir(doc, u, rtl) {
   if (u.rtl === rtl) return;
   const pPr = kid(p, 'w:pPr') || (() => { const x = doc.createElementNS(W, 'w:pPr'); p.insertBefore(x, p.firstChild); return x; })();
   if (rtl) setOrdered(pPr, doc.createElementNS(W, 'w:bidi'), PPR, 'w:');
-  else { const b = kid(pPr, 'w:bidi'); if (b) b.remove(); }
+  // 6.10: left-to-right is said out loud (bidi = 0). Only removing the mark left a Hebrew file's paragraphs
+  // right-to-left, because the file's own default and styles still say so.
+  else { const b = doc.createElementNS(W, 'w:bidi'); b.setAttributeNS(W, 'w:val', '0'); setOrdered(pPr, b, PPR, 'w:'); }
   for (const s of u.segs) for (const t of s.ts) {
     const r = t.parentNode; if (r.nodeName !== 'w:r') continue;
     let rPr = kid(r, 'w:rPr'); if (!rPr) { rPr = doc.createElementNS(W, 'w:rPr'); r.insertBefore(rPr, r.firstChild); }
@@ -166,6 +169,22 @@ async function translateBytes(kind, bytes, target, progress) {
     }
     let x = new XMLSerializer().serializeToString(d.doc.documentElement);
     zip.file(d.n, XML_HEAD + x);
+  }
+  // 6.10: a Word file's own defaults and styles turn with it, so every viewer shows the new direction
+  if (kind === 'docx' && isRtlText(all.map(u => u.text).join(' ')) !== rtl && zip.file('word/styles.xml')) {
+    const sd = new DOMParser().parseFromString(await zip.file('word/styles.xml').async('string'), 'application/xml');
+    if (!sd.getElementsByTagName('parsererror').length) {
+      const els = n => [...sd.getElementsByTagNameNS(W, n)];
+      if (!rtl) ['bidi', 'rtl', 'bidiVisual'].forEach(n => els(n).forEach(e => e.parentNode.removeChild(e)));
+      else { const d = els('pPrDefault')[0]; if (d) { let pp = kid(d, 'w:pPr'); if (!pp) { pp = sd.createElementNS(W, 'w:pPr'); d.appendChild(pp); } if (!kid(pp, 'w:bidi')) setOrdered(pp, sd.createElementNS(W, 'w:bidi'), PPR, 'w:'); } }
+      zip.file('word/styles.xml', XML_HEAD + new XMLSerializer().serializeToString(sd.documentElement));
+    }
+    // tables turn too
+    for (const d of docs) {
+      if (!d.doc) continue;
+      for (const tp of [...d.doc.getElementsByTagNameNS(W, 'tblPr')]) { const b = kid(tp, 'w:bidiVisual'); if (!rtl && b) b.remove(); else if (rtl && !b) setOrdered(tp, d.doc.createElementNS(W, 'w:bidiVisual'), TBLPR, 'w:'); }
+      zip.file(d.n, XML_HEAD + new XMLSerializer().serializeToString(d.doc.documentElement));
+    }
   }
   // a sheet turns right-to-left for Hebrew and Arabic, and back for the other languages
   if (kind === 'xlsx') {

@@ -254,6 +254,8 @@ const CLOUD = [
   [/siman-ai\.|siman-voice\./, 'Google Gemini'],
   [/siman-translate\./, 'שירות התרגום'],
   [/siman-share\./, 'שרת הקישורים של סימן'],
+  [/api\.anthropic\.com\/v1\/messages/, 'Claude שלך'],
+  [/generativelanguage\.googleapis\.com/, 'Google Gemini'],
 ];
 const pill = h('<button type="button" class="pro-pill" title="מה יוצא מהמכשיר? לחצו לפרטים"><span>🔒 במכשיר</span></button>');
 let live = 0;
@@ -273,7 +275,7 @@ pill.onclick = () => privacyDialog();
   }; }
 const LOCAL = ['פתיחה, סימון, עט ומרקר', 'עריכת טקסט קיים', 'מילוי טפסים וזיהוי השדות', 'חתימה, חותמת עסק, חתימה פנים מול פנים', 'השחרה (גם אוטומטית)', 'דחיסת PDF', 'המרה ל-Word, Excel, PowerPoint, תמונות, Markdown וטקסט', 'איחוד ופיצול', 'זיהוי טקסט (OCR)', 'תמלול השמע', 'הקראה בקול', 'עורכי Word, Excel ומצגות'];
 const OUT = [['העוזר החכם: שאלות, סיכום, כרטיסיות, בוחן, מפת חשיבה, עריכה בעזרת AI', 'הטקסט של המסמך והשאלה', 'Google Gemini'],
-  ['תרגום', 'הטקסט של המסמך', 'Google Gemini או Anthropic Claude'],
+  ['תרגום', 'הטקסט של המסמך, ועם Claude שלך גם תמונה של כל עמוד שמתורגם בתוך המסמך', 'Anthropic Claude עם המפתח שלך (או Google Gemini)'],
   ['מדף למסמך (כתב יד) ו-Word חכם', 'תמונת העמוד', 'Google Gemini'],
   ['סיכום, שאלות, פרקים ותרגום של תמליל', 'הטקסט של התמליל, בלי השמע', 'Google Gemini'],
   ['שליחה לחתימה וקישור לצפייה', 'המסמך, לכן נשמר 30 יום', 'שרת הקישורים של סימן (Cloudflare)']];
