@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.2">סימן</b><span class="ver">6.10.2</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.3">סימן</b><span class="ver">6.10.3</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -4065,12 +4065,33 @@ function trByLine(){
   $('tpBy').textContent=st.provider==='claude'?(st.hasClaudeKey?`מתרגם: Claude שלך · ${m.split(' — ')[0]}`:'מתרגם: התרגום המובנה (ל-Claude לא נשמר מפתח)'):st.provider==='gemini'?'מתרגם: Gemini עם המפתח שלך':'מתרגם: התרגום המובנה של סימן (חינם)';
 }
 trByLine();
-$('tpChat').onclick=async()=>{
-  const t=(TR_LANG[TR.target]||TR_LANG.he).n;const kind=S.office?({docx:'Word',xlsx:'Excel',pptx:'PowerPoint'}[S.office.kind]||'Word'):'PDF';
+// 6.10.3: the Word / Excel / PowerPoint translation window has its own "who translates" choice; these are its helpers
+window.trWho=()=>{const st=loadST();return st.provider==='claude'&&st.hasClaudeKey?'claude':st.provider==='gemini'&&st.hasGeminiKey?'gemini':'builtin';};
+window.trHasClaudeKey=()=>loadST().hasClaudeKey;
+window.trUse=async p=>{
+  if(p==='claude'){const st=loadST();
+    if(st.hasClaudeKey)ST=saveST({provider:'claude',model:st.claudeModel||PROVIDERS.claude.models[0][0]});
+    else if(!await window.askClaudeKey())return false;}
+  else ST=saveST({provider:TRANSLATE_URL?'builtin':'gemini',model:'default'});
+  ST=loadST();trByLine();return true;
+};
+window.trDelClaudeKey=()=>{
+  let c={};try{c=JSON.parse(localStorage.getItem('siman.settings')||'{}');}catch(_){}
+  delete c.claudeKey;delete c.claudeModel;if(c.provider==='claude')c.provider=TRANSLATE_URL?'builtin':'gemini';
+  try{localStorage.setItem('siman.settings',JSON.stringify(c));}catch(_){}
+  ST=loadST();trByLine();
+};
+// opens a new claude.ai chat with a ready request (also copied); the person attaches the file there and it runs on their own subscription
+window.trChat=async(target,kind)=>{
+  const t=(TR_LANG[target]||TR_LANG.he).n;
   const prompt=`Translate the attached document into ${t}, at the level of a professional human translator: fluent, natural, faithful to the meaning and tone, with consistent terminology.
-Then give me the translated document as a ${kind} file that looks exactly like the original: the same logo and pictures, colors, fonts, sizes, layout, tables, headers and footers, the same number of pages. Only the text changes${trRtl(TR.target)?' (right-to-left)':''}. Keep names, numbers, dates, phone numbers and addresses exact.`;
+Then give me the translated document as a ${kind} file that looks exactly like the original: the same logo and pictures, colors, fonts, sizes, layout, tables, headers and footers, the same number of pages. Only the text changes${trRtl(target)?' (right-to-left)':''}. Keep names, numbers, dates, phone numbers and addresses exact.`;
   try{await navigator.clipboard.writeText(prompt);}catch(_){}
   window.open('https://claude.ai/new?q='+encodeURIComponent(prompt),'_blank','noopener');
+};
+$('tpChat').onclick=async()=>{
+  const kind=S.office?({docx:'Word',xlsx:'Excel',pptx:'PowerPoint'}[S.office.kind]||'Word'):'PDF';
+  await window.trChat(TR.target,kind);
   status(`נפתח צ'אט חדש ב-Claude עם ההנחיה (היא גם הועתקה). שם מצרפים את הקובץ "${S.name}" (📎) ושולחים. זה משתמש במנוי Claude שלך, בלי מפתח.`);
 };
 $('tpSettingsBtn').onclick=()=>openTrSettings($('tpSettings').classList.contains('hidden'));

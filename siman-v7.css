@@ -346,5 +346,9 @@ html.v7[data-theme="dark"] .oa-menu button,html.v7[data-theme="dark"] .oa-drop b
 html.v7[data-theme="dark"] .oa-menu .sep{background:var(--v7-line)!important}
 html.v7[data-theme="dark"] .otr-langs button{background:var(--v7-bg)!important;color:var(--v7-ink)!important;border-color:var(--v7-line)!important}
 html.v7[data-theme="dark"] .otr-langs button:hover,html.v7[data-theme="dark"] .otr-langs button:focus-visible{background:var(--v7-soft)!important}
+html.v7[data-theme="dark"] .otr-who button,html.v7[data-theme="dark"] .otr-acts button{background:var(--v7-bg)!important;color:var(--v7-ink)!important;border-color:var(--v7-line)!important}
+html.v7[data-theme="dark"] .otr-who button[aria-pressed="true"]{background:var(--v7-soft)!important;border-color:#E0A100!important}
+html.v7[data-theme="dark"] .otr-whoT,html.v7[data-theme="dark"] .otr-box p{color:var(--v7-mute,#A9B0BD)!important}
+html.v7[data-theme="dark"] .otr-acts .otr-link{background:none!important;color:#8FB0F0!important}
 /* the document stays a light page: its own text colours are kept */
 html.v7[data-theme="dark"] .we-sheet,html.v7[data-theme="dark"] #xed .xe-wrap,html.v7[data-theme="dark"] #xed .xe-grid td{color-scheme:light}

@@ -209,25 +209,73 @@ const CSS = `
 .otr-langs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
 .otr-langs button{font:inherit;font-size:14.5px;padding:10px 6px;border:1px solid #CBD3DF;border-radius:10px;background:#F6F8FB;color:#1B1C1F;cursor:pointer}
 .otr-langs button:hover,.otr-langs button:focus-visible{border-color:#E0A100;background:#FFF6D6;outline:none}
-.otr-acts{display:flex;justify-content:flex-start}
+.otr-whoT{font-size:13px;font-weight:600;color:#5A6273;margin:0 0 6px}
+.otr-who{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:6px}
+.otr-who button{font:inherit;font-size:13px;padding:7px 4px;border:1px solid #CBD3DF;border-radius:8px;background:#fff;color:#1B1C1F;cursor:pointer;line-height:1.25}
+.otr-who button[aria-pressed="true"]{border-color:#E0A100;background:#FFF6D6;font-weight:600}
+.otr-who button:focus-visible{outline:2px solid #E0A100;outline-offset:1px}
+.otr-box p.otr-note{font-size:12.5px;margin:0 0 12px;min-height:2.6em}
+.otr-link{border:0!important;background:none!important;color:#2F5BB7!important;text-decoration:underline;padding:7px 4px!important;font-size:12.5px!important}
+.otr-link[hidden]{display:none!important}
+.otr-acts{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .otr-acts button{font:inherit;font-size:14px;padding:7px 14px;border-radius:8px;border:1px solid #CBD3DF;background:#fff;cursor:pointer;color:#1B1C1F}
 /* on a phone the button stays in the row of action buttons, next to "שמירה" */
 #weTr,#xeTr,#peTr{display:inline-flex!important;align-items:center;justify-content:center;gap:5px}
 #weTr svg,#xeTr svg,#peTr svg{width:16px;height:16px;flex:none}
 `;
 function injectCss() { if (document.getElementById('otrCss')) return; const s = document.createElement('style'); s.id = 'otrCss'; s.textContent = CSS; document.head.append(s); }
+// 6.10.3: the window also says who translates and lets the person choose: the free built-in translation,
+// their own Claude (API key), or a ready request in their own Claude chat (subscription, no key)
+const WHO = [['builtin', 'מובנה · חינם'], ['claude', 'Claude שלי (מפתח)'], ['chat', "בצ'אט של Claude"]];
+const WHO_NOTE = {
+  builtin: 'מתרגם: התרגום המובנה של סימן. חינם, בלי הגדרה.',
+  claude: 'מתרגם: Claude שלך, עם המפתח שנשמר במכשיר הזה. אם אין בו קרדיט, התרגום נעשה בתרגום המובנה.',
+  chat: "בוחרים שפה, ונפתח צ'אט חדש ב-Claude עם הנחיה מוכנה. שם מצרפים את הקובץ ושולחים. זה משתמש במנוי Claude שלך, בלי מפתח."
+};
 function pickLang(app) {
   injectCss();
   return new Promise(res => {
+    let who = typeof window.trWho === 'function' ? window.trWho() : 'builtin'; if (who === 'gemini') who = 'builtin';
     const d = document.createElement('div'); d.className = 'otr-dlg'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-labelledby', 'otrT');
     d.innerHTML = `<div class="otr-box"><h3 id="otrT">תרגום הקובץ</h3><p>לאיזו שפה לתרגם? התרגום נכתב בתוך קובץ ה-${app} עצמו ושומר על העיצוב. הקובץ המתורגם נפתח בלשונית חדשה, והמקור לא משתנה.</p>
       <div class="otr-langs">${LANGS.map(([c, l]) => `<button type="button" data-l="${c}">${l}</button>`).join('')}</div>
-      <div class="otr-acts"><button type="button" data-x>ביטול</button></div></div>`;
+      <div class="otr-whoT" id="otrWhoT">מי מתרגם</div>
+      <div class="otr-who" role="group" aria-labelledby="otrWhoT">${WHO.map(([c, l]) => `<button type="button" data-w="${c}" aria-pressed="false">${l}</button>`).join('')}</div>
+      <p class="otr-note" role="status"></p>
+      <div class="otr-acts"><button type="button" data-x>ביטול</button><button type="button" class="otr-link" data-del hidden>הסרת המפתח של Claude מהמכשיר</button></div></div>`;
+    const note = d.querySelector('.otr-note'), del = d.querySelector('[data-del]');
+    const show = () => {
+      d.querySelectorAll('[data-w]').forEach(b => b.setAttribute('aria-pressed', b.dataset.w === who));
+      note.textContent = WHO_NOTE[who];
+      del.hidden = !(typeof window.trHasClaudeKey === 'function' && window.trHasClaudeKey());
+    };
+    let busy = false;
     const fin = v => { d.remove(); removeEventListener('keydown', key, true); res(v); };
-    const key = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); fin(null); } };
+    const key = e => { if (e.key === 'Escape' && !busy) { e.preventDefault(); e.stopPropagation(); fin(null); } };
     addEventListener('keydown', key, true);
-    d.onclick = e => { const b = e.target.closest('[data-l]'); if (b) return fin(b.dataset.l); if (e.target === d || e.target.closest('[data-x]')) fin(null); };
-    document.body.append(d); d.querySelector('[data-l]').focus();
+    d.onclick = async e => {
+      if (busy) return;
+      const b = e.target.closest('[data-l]');
+      if (b) {
+        if (who === 'chat') {
+          if (typeof window.trChat === 'function') await window.trChat(b.dataset.l, app);
+          fin(null); say(`נפתח צ'אט חדש ב-Claude עם ההנחיה (היא גם הועתקה). שמרו את הקובץ, צרפו אותו שם (📎) ושלחו. זה משתמש במנוי Claude שלך.`); return;
+        }
+        return fin(b.dataset.l);
+      }
+      const w = e.target.closest('[data-w]');
+      if (w) {
+        const v = w.dataset.w;
+        if (v === 'chat') { who = 'chat'; return show(); }
+        if (typeof window.trUse !== 'function') return;
+        busy = true; d.style.visibility = v === 'claude' && !window.trHasClaudeKey() ? 'hidden' : '';
+        const ok = await window.trUse(v); busy = false; d.style.visibility = '';
+        if (ok) who = v; show(); return;
+      }
+      if (e.target.closest('[data-del]')) { window.trDelClaudeKey(); who = 'builtin'; show(); note.textContent = 'המפתח של Claude הוסר מהמכשיר. ' + WHO_NOTE.builtin; return; }
+      if (e.target === d || e.target.closest('[data-x]')) fin(null);
+    };
+    document.body.append(d); show(); d.querySelector('[data-l]').focus();
   });
 }
 let running = false;
