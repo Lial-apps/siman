@@ -234,12 +234,8 @@ let running = false;
 async function open(kind) {
   kind = kind || liveKind(); const e = ED[kind]; if (!e || running) return;
   const A = window[e.api]; if (!A || !A._test || typeof A._test[e.build] !== 'function') { say('התרגום לא זמין בעורך הזה'); return; }
-  // 6.10: the translation is done by the person's own Claude: without a saved key, it is connected here first
-  if (typeof loadST === 'function' && typeof window.askClaudeKey === 'function') {
-    const st = loadST();
-    if (st.provider === 'claude' && !st.hasClaudeKey && !(await window.askClaudeKey())) return;
-  }
   const target = await pickLang(e.app); if (!target) return;
+  if (typeof window.trResetNotes === 'function') window.trResetNotes();
   const inp = document.getElementById(e.p + 'Name');
   const base = ((inp && inp.value) || 'קובץ').trim().replace(/\.(docx|xlsx|pptx)$/i, '').replace(new RegExp('(\\s-\\s(' + Object.values(SUF).join('|') + '))+$'), '');
   running = true;
@@ -254,7 +250,7 @@ async function open(kind) {
     const fn = window[e.open];
     if (typeof fn !== 'function') throw new Error('לא הצלחתי לפתוח את הקובץ המתורגם');
     await fn(res.bytes, name, false);
-    say(res.left ? `התרגום נפתח בלשונית חדשה, אבל ${res.left} שורות לא תורגמו${res.partial ? ' (' + res.partial + ')' : ''}. אפשר לתרגם שוב את הקובץ המתורגם כדי להשלים` : 'התרגום של כל הקובץ מוכן ונפתח בלשונית חדשה. לחצו "שמירה" כדי לשמור אותו');
+    say((res.left ? `התרגום נפתח בלשונית חדשה, אבל ${res.left} שורות לא תורגמו${res.partial ? ' (' + res.partial + ')' : ''}. אפשר לתרגם שוב את הקובץ המתורגם כדי להשלים` : 'התרגום של כל הקובץ מוכן ונפתח בלשונית חדשה. לחצו "שמירה" כדי לשמור אותו.') + (typeof costNote === 'function' ? costNote() : ''));
   } catch (err) { console.error(err); wait(false); say('התרגום נכשל: ' + (err.message || err)); }
   finally { running = false; wait(false); }
 }

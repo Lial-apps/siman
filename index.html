@@ -904,7 +904,7 @@ dialog.conv{width:min(560px,94vw)}
 #tpHelp ol{margin:6px 0 0;padding-inline-start:20px;display:flex;flex-direction:column;gap:3px}
 #tpHelp .tp-note{margin-top:6px;font-size:12px}
 .tp-by{margin:0;font-size:12px;color:var(--muted)}
-.tp-by:empty,.tp-chat[hidden]{display:none}
+.tp-by:empty,.tp-chat[hidden],#tpDelKey[hidden]{display:none!important}
 .tp-chat{align-self:flex-start;border:0;background:none;padding:2px 0;color:var(--blue);font:inherit;font-size:13px;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
 .tp-settings a{color:var(--blue)}
 .field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.1">סימן</b><span class="ver">6.10.1</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.2">סימן</b><span class="ver">6.10.2</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -1529,8 +1529,8 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 
   <section class="tp-settings hidden" id="tpSettings">
     <div class="seg" role="group" aria-label="שירות תרגום">
-      <button class="segp" data-provider="claude" aria-pressed="true">Claude שלי · מומלץ</button>
-      <button class="segp" data-provider="builtin" aria-pressed="false">מובנה · בלי מפתח</button>
+      <button class="segp" data-provider="builtin" aria-pressed="true">מובנה · חינם</button>
+      <button class="segp" data-provider="claude" aria-pressed="false">Claude שלי</button>
       <button class="segp" data-provider="gemini" aria-pressed="false">Gemini אישי</button>
     </div>
     <div id="tpHelp"></div>
@@ -1539,6 +1539,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
     <label class="field" id="tpModelWrap">מודל
       <select id="tpModel"></select></label>
     <button class="btn primary" id="tpSaveKey">שמירה</button>
+    <button class="btn" id="tpDelKey" type="button" hidden>הסרת המפתח מהמכשיר וחזרה לתרגום המובנה</button>
   </section>
 
   <section class="tp-main" id="tpMain">
@@ -3085,8 +3086,21 @@ const TR_RULES=['Translate the way a professional human translator would: fluent
   'Keep names, numbers, dates, links and codes as they are, and keep terms consistent. Quotations from the Bible or prayers take their accepted translation.'];
 const TR_HEAD=intro=>[intro||'',...TR_RULES,
   'Translate each numbered line separately. Start every line of your answer with its [number] marker, exactly like the input, and return the same count of lines. Do not merge, split or skip lines.'].filter(Boolean).join('\n')+'\n';
+/* 6.10.2: when someone's own Claude cannot translate (no credit in the account, a wrong or missing key), the
+   translation is not lost: it is done by the free built-in service, and a short note says why. */
+let TR_FORCE=null,TR_FELL=null;
+const trST=()=>{const s=loadST();return TR_FORCE?{...s,provider:TR_FORCE,model:'default',hasKey:true}:s;};
+const claudeCanFallBack=e=>!!e&&(e.error==='NO_KEY'||(!!e.claude&&(e.status===401||e.status===403||e.status===404||(e.status===400&&/credit|balance|billing/i.test(e.error||'')))));
+window.trResetNotes=()=>{TR.cost=0;TR_FELL=null;};
 async function trLines(items,target,o={}){
-  if(loadST().provider==='claude')return claudeTrLines(items,target,o); // 6.10: your own Claude translates the whole document at once
+  if(!TR_FORCE&&loadST().provider==='claude'){ // 6.10: your own Claude translates the whole document at once
+    const R=await claudeTrLines(items,target,o);
+    if(TRANSLATE_URL&&claudeCanFallBack(R.error)&&!(R.res&&R.res.some(Boolean))){
+      TR_FELL=R.error;TR_FORCE='builtin';
+      try{return await trLines(items,target,{...o,pictures:null});}finally{TR_FORCE=null;}
+    }
+    return R;
+  }
   const res=items.map(()=>null);
   const todo=items.map((t,i)=>i).filter(i=>/\p{L}/u.test(items[i]||''));
   const tell=()=>{if(o.progress)o.progress(res.filter(Boolean).length/Math.max(1,todo.length));};
@@ -3169,7 +3183,7 @@ trGlossUI();
 const TR_CACHE=new Map();
 async function callTranslate(text,target){
   // the sign-up is for סימן's own translation server; with your own Claude or Gemini key nothing goes through it
-  if(window.cloudGate&&loadST().provider==='builtin'&&!cloudGate('tr'))throw new Error(CLOUD_REG_MSG);
+  if(window.cloudGate&&trST().provider==='builtin'&&!cloudGate('tr'))throw new Error(CLOUD_REG_MSG);
   const ck=target+'\u0001'+JSON.stringify(trPrefs())+'\u0001'+text;
   if(TR_CACHE.has(ck))return{...TR_CACHE.get(ck)};
   const mk=trMask(text);text=mk.text;
@@ -3359,14 +3373,16 @@ async function claudeTrLines(items,target,o={}){
   return{res,error,lang,cost};
 }
 // "how much did this cost" — shown after a translation with your own Claude
-const costNote=()=>TR.cost>0?` עלות משוערת בחשבון Claude שלך: ${TR.cost<.01?'פחות מ-1 סנט':'$'+TR.cost.toFixed(2)}.`:'';
+// 6.10.2: and when Claude could not translate, why the built-in service did it instead
+const costNote=()=>(TR_FELL?' Claude שלך לא תרגם '+(TR_FELL.status===400?'(אין קרדיט בחשבון Claude)':TR_FELL.error==='NO_KEY'?'(לא נשמר מפתח)':'(המפתח לא התקבל)')+', ולכן התרגום נעשה בתרגום המובנה של סימן. אפשר לבחור "מובנה · חינם" בהגדרות התרגום (⚙).':'')+
+  (TR.cost>0?` עלות משוערת בחשבון Claude שלך: ${TR.cost<.01?'פחות מ-1 סנט':'$'+TR.cost.toFixed(2)}.`:'');
 // 5.9.6: a translation request that hangs (a weak phone connection) ends after 90 seconds, and "עצירה" ends it at once
 function fetchT(u,o={},ms=90000){
   const c=new AbortController(),t=setTimeout(()=>c.abort(),ms),iv=setInterval(()=>{if(TR.running&&TR.stop)c.abort();},300);   // 6.8: "stop" belongs to a translation that runs here; left on from an earlier file it cut every translation inside the Word, Excel and PowerPoint editors
   return fetch(u,{...o,signal:c.signal}).finally(()=>{clearTimeout(t);clearInterval(iv);});
 }
 async function callTranslateOnce(text,target,second){
-  const st=loadST();const key=st.provider==='claude'?st.claudeKey:st.geminiKey;
+  const st=trST();const key=st.provider==='claude'?st.claudeKey:st.geminiKey;
   if(st.provider!=='builtin'&&!key)return{error:'NO_KEY'};
   try{
     if(st.provider==='claude'){
@@ -3532,7 +3548,7 @@ function layoutTr(a,u,room,target,lim){
 }
 async function translateInPlace(){
   const idx=$('tpScope').value==='cur'?[currentPageIndex()]:S.pages.map((_,i)=>i);
-  TR.running=true;TR.stop=false;TR.cost=0;$('tpGo').disabled=true;$('tpStop').classList.remove('hidden');
+  TR.running=true;TR.stop=false;TR.cost=0;TR_FELL=null;$('tpGo').disabled=true;$('tpStop').classList.remove('hidden');
   $('tpResults').innerHTML='';$('tpFoot').classList.add('hidden');$('tpFmt').classList.add('hidden');
   const target=TR.target;let pagesDone=0,pieces=0,failed=null,noText=0,rotated=0,partial=false;const doc=S.doc,pages=S.pages;   // 6.6.1: another file opened meanwhile → stop, never write into it
   const fontsReady=document.fonts?Promise.all(Object.keys(FONTS).filter(k=>k!=='alef').flatMap(k=>[`400 12px "SF-${k}"`,`700 12px "SF-${k}"`].map(f=>document.fonts.load(f)))).catch(()=>{}):Promise.resolve();
@@ -3617,8 +3633,8 @@ async function runTranslate(){
   if(TR.running||!S.doc)return;
   const st=await getSettingsSafe();
   if(TR.target==='none'){await loadOwnText();return;}
-  if(!st.hasKey){openTrSettings(true);status(st.provider==='claude'?'כדי לתרגם עם Claude שלך, מדביקים כאן פעם אחת את המפתח שלך.':'צריך להזין מפתח API לפני התרגום.',true);return;}
-  TR.cost=0;
+  if(!st.hasKey&&st.provider!=='claude'){openTrSettings(true);status('צריך להזין מפתח API לפני התרגום.',true);return;} // Claude without a key: the built-in service translates
+  TR.cost=0;TR_FELL=null;
   if(S.office&&S.office.kind==='docx'){await translateOfficeDocx();return;}
   if(S.office){status('תרגום קובצי Excel עוד לא נתמך. אפשר לשמור כ-PDF, לפתוח אותו ולתרגם.',true);return;}
   if($('tpMode').value==='inplace'){await translateInPlace();return;}
@@ -3949,21 +3965,18 @@ const PROVIDERS={
   gemini:{help:'תרגום חינמי באמצעות Google Gemini. יוצרים מפתח בחינם, בלי כרטיס אשראי, ב-<a href="https://aistudio.google.com/apikey" data-ext>aistudio.google.com/apikey</a>. עם מפתח אישי, גם הסיכום, השאלות והקריאה החכמה משתמשים במכסה שלך, בלי המגבלה היומית של סימן. במסלול החינמי Google רשאית להשתמש בטקסט לשיפור המודלים, לכן לא מומלץ למסמכים רגישים.',
     ph:'AQ.…',re:/^(AQ\.|AIza)/,reMsg:'מפתח Gemini מתחיל ב-AQ. (או ב-AIza במפתחות ישנים)',
     models:[['gemini-flash-latest','Gemini Flash — איכות טובה'],['gemini-flash-lite-latest','Gemini Flash-Lite — מהיר, מכסה גדולה יותר']]},
-  // 6.10: each person translates with their own Claude. The key stays on this device and goes only to Anthropic.
-  claude:{help:`<p>התרגום הכי מדויק: Claude מקבל את כל המסמך יחד עם תמונה של כל עמוד, מתרגם כמו מתרגם מקצועי, והתרגום נכנס לעיצוב המקורי (לוגו, צבעים, טבלאות).</p>
-    <ol><li>נכנסים ל-<a href="https://platform.claude.com/settings/keys" data-ext>platform.claude.com</a> עם חשבון Claude שלך.</li>
-    <li>לוחצים <b>Create Key</b>, ומעתיקים את המפתח. הוא מתחיל באותיות <bdi>sk-ant</bdi>.</li>
-    <li>מדביקים כאן ושומרים. פעם אחת בלבד.</li></ol>
-    <p class="tp-note">החיוב הוא לפי שימוש, בחשבון שלך ב-Claude (מסמך של כמה עמודים עולה בדרך כלל סנטים בודדים). מנוי Pro לחוד ו-API לחוד; במנויי Max, Ultra ו-Team יש קרדיט חודשי ל-API, שמחברים בהגדרות החיוב (Billing) של claude.ai. המפתח נשמר רק במכשיר הזה ונשלח רק ל-Anthropic.</p>`,
+  // 6.10: anyone who has a Claude API key can translate with it. The key stays on this device and goes only to Anthropic.
+  claude:{help:`<p>רשות, למי שיש לו מפתח API של Claude: Claude מקבל את כל המסמך יחד עם תמונה של כל עמוד, והתרגום נכנס לעיצוב המקורי. החיוב בחשבון Claude שלך. אם אין בו קרדיט, סימן מתרגם בתרגום המובנה.</p>
+    <p class="tp-note">יש לך רק מנוי Claude (בלי מפתח)? אין צורך בהגדרה: בחלונית התרגום לוחצים "לתרגם בצ'אט של Claude שלי". את המפתח יוצרים ב-<a href="https://platform.claude.com/settings/keys" data-ext>platform.claude.com</a> (Create Key). הוא נשמר רק במכשיר הזה ונשלח רק ל-Anthropic.</p>`,
     ph:'sk-ant-...',re:/^sk-ant-/,reMsg:'מפתח Claude מתחיל באותיות ⁦sk-ant⁩. העתיקו אותו שוב במלואו.',
     models:[['claude-opus-5-5','Claude Opus 5.5 — הכי מדויק (מומלץ)'],['claude-sonnet-5-5','Claude Sonnet 5.5 — מהיר יותר, זול יותר'],['claude-haiku-5-5','Claude Haiku 5.5 — הכי מהיר וזול']]}
 };
 // translation settings live only in this browser (localStorage)
 function loadST(){
   let c={};try{c=JSON.parse(localStorage.getItem('siman.settings')||'{}');}catch(_){}
-  // 6.10: Claude is the translator. Someone who chose the built-in service or Gemini before keeps that choice.
-  let provider=c.provider==='builtin'?'builtin':c.provider==='gemini'?'gemini':'claude';
-  if(provider==='builtin'&&!TRANSLATE_URL)provider='claude';
+  // 6.10.2: the free built-in translation is the default; Claude or Gemini only for someone who chose them with their own key
+  let provider=c.provider==='claude'?'claude':c.provider==='gemini'?'gemini':(TRANSLATE_URL?'builtin':'gemini');
+  if(provider==='builtin'&&!TRANSLATE_URL)provider='gemini';
   const model=provider==='builtin'?'default':(provider==='claude'?c.claudeModel:c.geminiModel)||PROVIDERS[provider].models[0][0];
   return{...c,provider,model,hasKey:provider==='builtin'||!!(provider==='claude'?c.claudeKey:c.geminiKey),hasGeminiKey:!!c.geminiKey,hasClaudeKey:!!c.claudeKey};
 }
@@ -3976,7 +3989,7 @@ function saveST(patch){
   try{localStorage.setItem('siman.settings',JSON.stringify(c));}catch(_){}
   return loadST();
 }
-let ST=null;let uiProvider='claude';
+let ST=null;let uiProvider='builtin';
 async function getSettingsSafe(){ST=loadST();return ST;}
 function bindExt(root){root.querySelectorAll('[data-ext]').forEach(a=>{a.target='_blank';a.rel='noopener';});}
 function showProvider(pv){
@@ -3988,7 +4001,15 @@ function showProvider(pv){
   $('tpKey').value='';$('tpKey').placeholder=has?'מפתח שמור ✓ (להחלפה הדביקו חדש)':P.ph;
   $('tpModel').innerHTML=P.models.map(([v,t])=>`<option value="${v}">${t}</option>`).join('');
   if(pv===ST.provider&&P.models.some(m=>m[0]===ST.model))$('tpModel').value=ST.model;
+  $('tpDelKey').hidden=!(pv==='claude'&&ST.hasClaudeKey);
 }
+// 6.10.2: a saved Claude key can be taken off this device in one click; the translation goes back to the free built-in one
+$('tpDelKey').onclick=()=>{
+  let c={};try{c=JSON.parse(localStorage.getItem('siman.settings')||'{}');}catch(_){}
+  delete c.claudeKey;delete c.claudeModel;if(c.provider==='claude')c.provider=TRANSLATE_URL?'builtin':'gemini';
+  try{localStorage.setItem('siman.settings',JSON.stringify(c));}catch(_){}
+  ST=loadST();openTrSettings(false);trByLine();status('המפתח של Claude הוסר מהמכשיר. מעכשיו מתרגם התרגום המובנה של סימן.');
+};
 async function openTrSettings(show){
   $('tpSettings').classList.toggle('hidden',!show);
   if(show){await getSettingsSafe();showProvider(ST.provider);setTimeout(()=>$('tpKey').focus(),0);}
@@ -4041,7 +4062,7 @@ window.askClaudeKey=()=>new Promise(res=>{
 // under the button: who translates, and a way to do it in your own Claude chat instead
 function trByLine(){
   const st=loadST();const m=(PROVIDERS[st.provider].models.find(x=>x[0]===st.model)||[])[1]||'';
-  $('tpBy').textContent=st.provider==='claude'?(st.hasClaudeKey?`מתרגם: Claude שלך · ${m.split(' — ')[0]}`:'מתרגם: Claude שלך (עוד לא מחובר: ⚙)'):st.provider==='gemini'?'מתרגם: Gemini עם המפתח שלך':'מתרגם: השירות המובנה של סימן';
+  $('tpBy').textContent=st.provider==='claude'?(st.hasClaudeKey?`מתרגם: Claude שלך · ${m.split(' — ')[0]}`:'מתרגם: התרגום המובנה (ל-Claude לא נשמר מפתח)'):st.provider==='gemini'?'מתרגם: Gemini עם המפתח שלך':'מתרגם: התרגום המובנה של סימן (חינם)';
 }
 trByLine();
 $('tpChat').onclick=async()=>{
