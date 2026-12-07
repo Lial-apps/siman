@@ -1,5 +1,5 @@
 /* =====================================================================
-   סימן — office-translate.js (5.2.2)
+   סימן — office-translate.js (6.10.4)
    Translating a Word, Excel or PowerPoint file from inside its editor.
    The translation is written into the file itself, so the design stays as it was:
    fonts, sizes, colors, tables, pictures, slides and cells. Each paragraph / cell / text
@@ -27,7 +27,6 @@ const RTL_CH = /[\u0590-\u05FF\u0600-\u06FF]/g, LTR_CH = /[A-Za-z\u00C0-\u024F\u
 const isRtlText = t => ((t.match(RTL_CH) || []).length) > ((t.match(LTR_CH) || []).length);
 const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
 const say = m => { if (typeof toast === 'function') toast(m); else console.log(m); };
-const wait = (on, m) => { if (typeof busy === 'function') busy(on, m); };
 const liveKind = () => Object.keys(ED).find(k => document.getElementById(ED[k].id));
 
 /* ------------------------------------------------------------ reading the text out of the file */
@@ -81,10 +80,11 @@ function units(doc, kind) {
 // checks each answer and sends again whatever came back missing or untranslated
 const KIND_NAME = { docx: 'This is a Word document.', xlsx: 'This is an Excel spreadsheet: each line is one cell.', pptx: 'This is a PowerPoint presentation: each line is one paragraph on a slide.' };
 const linesOf = u => u.text.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim());
-async function translateTexts(list, target, progress, kind) {
+async function translateTexts(list, target, progress, kind, stop) {
   if (typeof trLines !== 'function' || typeof callTranslate !== 'function') throw new Error('שירות התרגום לא נטען');
   const uniq = [...new Set(list.filter(t => LETTER.test(t)))];
-  const R = await trLines(uniq, target, { intro: KIND_NAME[kind], progress: f => progress && progress(`מתרגם… ${Math.round(f * 100)}%`) });
+  const R = await trLines(uniq, target, { intro: KIND_NAME[kind], stop, progress: f => progress && progress(`מתרגם… ${Math.round(f * 100)}%`) });
+  if (stop && stop()) throw new Error('STOPPED');
   if (R.error && !R.res) throw new Error(typeof errText === 'function' ? errText(R.error) : String(R.error.error || R.error));
   const map = new Map(); uniq.forEach((t, i) => { if (R.res[i]) map.set(t, R.res[i]); });
   return { map, missing: uniq.length - map.size, partial: R.error ? (typeof errText === 'function' ? errText(R.error) : 'שגיאה') : null };
@@ -142,7 +142,7 @@ const PARTS = {
   pptx: n => /^ppt\/slides\/slide\d+\.xml$/.test(n),
   xlsx: n => n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(n),
 };
-async function translateBytes(kind, bytes, target, progress) {
+async function translateBytes(kind, bytes, target, progress, stop) {
   if (!window.JSZip && typeof loadScript === 'function') await loadScript('jszip.min.js');
   if (!window.JSZip) throw new Error('ספריית הקבצים לא נטענה');
   const zip = await JSZip.loadAsync(bytes);
@@ -157,7 +157,7 @@ async function translateBytes(kind, bytes, target, progress) {
   }
   if (!all.length) throw new Error('לא נמצא בקובץ טקסט לתרגום');
   const rtl = !!RTL[target];
-  const { map, missing, partial } = await translateTexts(all.flatMap(linesOf), target, progress, kind);
+  const { map, missing, partial } = await translateTexts(all.flatMap(linesOf), target, progress, kind, stop);
   if (!map.size) throw new Error(partial || 'התרגום לא החזיר תוצאה. נסו שוב');
   let n = 0, left = 0;
   for (const d of docs) {
@@ -219,6 +219,18 @@ const CSS = `
 .otr-link[hidden]{display:none!important}
 .otr-acts{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .otr-acts button{font:inherit;font-size:14px;padding:7px 14px;border-radius:8px;border:1px solid #CBD3DF;background:#fff;cursor:pointer;color:#1B1C1F}
+/* 6.10.4: the translation runs in the background: a small card in the corner instead of a screen that blocks everything */
+.otr-run{position:fixed;bottom:52px;right:18px;z-index:2147482000;direction:rtl;font-family:"SF-heebo",Heebo,Arial,sans-serif;background:#fff;color:#1B1C1F;border:1px solid #CBD3DF;border-radius:12px;box-shadow:0 10px 30px -10px rgba(0,0,0,.4);padding:10px 12px;display:flex;align-items:center;gap:10px;max-width:min(400px,calc(100vw - 36px));font-size:14px}
+.otr-run .otr-spin{width:16px;height:16px;border:2.5px solid #CBD3DF;border-top-color:#2F5BB7;border-radius:50%;animation:otrSpin .8s linear infinite;flex:none}
+.otr-run.done .otr-spin,.otr-run.err .otr-spin{display:none}
+.otr-run .otr-msg{flex:1;line-height:1.4;min-width:0;overflow-wrap:anywhere}
+.otr-run button{font:inherit;font-size:13px;padding:5px 10px;border-radius:8px;border:1px solid #CBD3DF;background:#fff;color:#1B1C1F;cursor:pointer;flex:none}
+.otr-run button.pri{background:#E0A100;border-color:#E0A100;font-weight:600}
+.otr-run button[hidden]{display:none}
+.otr-run button:focus-visible{outline:2px solid #2F5BB7;outline-offset:1px}
+@keyframes otrSpin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.otr-run .otr-spin{animation:none}}
+@media (max-width:600px){.otr-run{right:10px;left:10px;bottom:64px;max-width:none}}
 /* on a phone the button stays in the row of action buttons, next to "שמירה" */
 #weTr,#xeTr,#peTr{display:inline-flex!important;align-items:center;justify-content:center;gap:5px}
 #weTr svg,#xeTr svg,#peTr svg{width:16px;height:16px;flex:none}
@@ -278,29 +290,60 @@ function pickLang(app) {
     document.body.append(d); show(); d.querySelector('[data-l]').focus();
   });
 }
+// 6.10.4: the translation no longer blocks the screen. A small card in the corner shows the progress, and
+// meanwhile everything else in סימן works: editing, other files, other tools. When it is ready the card
+// offers to open the translated file, so it does not jump into a new tab in the middle of other work.
 let running = false;
+function runCard() {
+  injectCss();
+  const old = document.getElementById('otrRun'); if (old) old.remove();
+  const c = document.createElement('div'); c.id = 'otrRun'; c.className = 'otr-run'; c.setAttribute('role', 'status'); c.setAttribute('aria-live', 'polite');
+  c.innerHTML = '<span class="otr-spin" aria-hidden="true"></span><span class="otr-msg"></span><button type="button" class="pri" data-open hidden>פתיחה</button><button type="button" data-stop>עצירה</button><button type="button" data-close hidden aria-label="סגירה">✕</button>';
+  document.body.append(c);
+  const msg = c.querySelector('.otr-msg'), bOpen = c.querySelector('[data-open]'), bStop = c.querySelector('[data-stop]'), bClose = c.querySelector('[data-close]');
+  const card = {
+    stopped: false,
+    set: t => { if (!card.stopped) msg.textContent = t; },
+    end: (t, cls, onOpen) => {
+      c.classList.add(cls); msg.textContent = t; bStop.hidden = true; bClose.hidden = false;
+      if (onOpen) { bOpen.hidden = false; bOpen.onclick = async () => { c.remove(); await onOpen(); }; bOpen.focus({ preventScroll: true }); }
+    }
+  };
+  bStop.onclick = () => { card.stopped = true; bStop.disabled = true; msg.textContent = 'עוצר את התרגום…'; };
+  bClose.onclick = () => c.remove();
+  return card;
+}
 async function open(kind) {
-  kind = kind || liveKind(); const e = ED[kind]; if (!e || running) return;
+  kind = kind || liveKind(); const e = ED[kind]; if (!e) return;
+  if (running) { say('תרגום אחר עדיין רץ. ההתקדמות מופיעה בפינת המסך.'); return; }
   const A = window[e.api]; if (!A || !A._test || typeof A._test[e.build] !== 'function') { say('התרגום לא זמין בעורך הזה'); return; }
   const target = await pickLang(e.app); if (!target) return;
   if (typeof window.trResetNotes === 'function') window.trResetNotes();
   const inp = document.getElementById(e.p + 'Name');
   const base = ((inp && inp.value) || 'קובץ').trim().replace(/\.(docx|xlsx|pptx)$/i, '').replace(new RegExp('(\\s-\\s(' + Object.values(SUF).join('|') + '))+$'), '');
   running = true;
+  const card = runCard();
   try {
-    wait(true, 'מכין את הקובץ לתרגום…');
+    card.set('מכין את הקובץ לתרגום…');
     if (kind === 'pptx' && typeof A._test.commitText === 'function') A._test.commitText();
+    // the file is copied as it is now; what is changed in the editor from here on stays in the original only
     const r = await A._test[e.build]();
     const src = r && r.bytes ? r.bytes : r;
-    const res = await translateBytes(kind, src, target, m => wait(true, m));
-    wait(false);
+    const res = await translateBytes(kind, src, target, m => card.set(m), () => card.stopped);
     const name = `${base} - ${SUF[target]}.${kind}`;
     const fn = window[e.open];
     if (typeof fn !== 'function') throw new Error('לא הצלחתי לפתוח את הקובץ המתורגם');
-    await fn(res.bytes, name, false);
-    say((res.left ? `התרגום נפתח בלשונית חדשה, אבל ${res.left} שורות לא תורגמו${res.partial ? ' (' + res.partial + ')' : ''}. אפשר לתרגם שוב את הקובץ המתורגם כדי להשלים` : 'התרגום של כל הקובץ מוכן ונפתח בלשונית חדשה. לחצו "שמירה" כדי לשמור אותו.') + (typeof costNote === 'function' ? costNote() : ''));
-  } catch (err) { console.error(err); wait(false); say('התרגום נכשל: ' + (err.message || err)); }
-  finally { running = false; wait(false); }
+    const note = typeof costNote === 'function' ? costNote() : '';
+    const head = res.left ? `התרגום מוכן, אבל ${res.left} שורות לא תורגמו${res.partial ? ' (' + res.partial + ')' : ''}.` : 'התרגום מוכן.';
+    card.end(`${head} ⁨${name}⁩`,'done', async () => {
+      await fn(res.bytes, name, false);
+      say((res.left ? 'הקובץ המתורגם נפתח. אפשר לתרגם אותו שוב כדי להשלים את השורות שחסרות.' : 'הקובץ המתורגם נפתח בלשונית חדשה. לחצו "שמירה" כדי לשמור אותו.') + note);
+    });
+  } catch (err) {
+    if (card.stopped || (err && err.message === 'STOPPED')) card.end('התרגום נעצר. הקובץ המקורי לא השתנה.', 'err');
+    else { console.error(err); card.end('התרגום נכשל: ' + (err.message || err), 'err'); }
+  }
+  finally { running = false; }
 }
 // a "תרגום" button right beside "שמירה" in each editor's title bar, on a computer and on a phone
 function addButton(k, root) {
