@@ -331,7 +331,7 @@ function runCard() {
   bClose.onclick = () => c.remove();
   return card;
 }
-/* ------------------------------------------------------------ 6.10.5: the bridge to the person's own Claude chat
+/* ------------------------------------------------------------ 6.10.5–6.10.6: the bridge to the person's own Claude chat
    A website cannot use someone's Claude subscription by itself, so the person carries the text across:
    סימן copies the file's text as numbered lines with a ready request, the person pastes it into a Claude chat,
    then copies Claude's answer back. סימן catches the answer (a paste anywhere in סימן, the "הדבקת התשובה"
@@ -343,17 +343,31 @@ let chatPaste = null;
 addEventListener('paste', e => { if (chatPaste) chatPaste(e); }, true);
 const CHAT_URL = 'https://claude.ai/new';
 const CHAT_PART = 10000; // characters per message
+// 6.10.6: the chat opens with the text already in its message box (?q=), in the Claude app on the computer
+// (claude://claude.ai/new?q=, which the app accepts) or in the browser. A link has a length limit, so a part
+// that is too long for it opens with the request only, and its lines go by the clipboard.
+const Q_MAX = 12000; // characters of the encoded link
+const OPEN_KEY = 'siman-claude-open';
+const isPhone = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/.test(navigator.platform));
+const openWhere = () => { if (isPhone()) return 'web'; try { return localStorage.getItem(OPEN_KEY); } catch (_) { return null; } };
+const setWhere = w => { try { localStorage.setItem(OPEN_KEY, w); } catch (_) {} };
+function openClaude(where, q) {
+  const tail = 'claude.ai/new' + (q ? '?q=' + encodeURIComponent(q) : '');
+  // on a phone the claude.ai link opens the app by itself when it is installed
+  if (where === 'app') { const a = document.createElement('a'); a.href = 'claude://' + tail; a.rel = 'noopener'; document.body.append(a); a.click(); a.remove(); }
+  else window.open('https://' + tail, '_blank', 'noopener');
+}
 const LANG_EN = { he: 'Hebrew', en: 'English', ru: 'Russian', ar: 'Arabic', fr: 'French', es: 'Spanish' };
-function chatPrompt(lines, target, kind, no, all) {
+function chatHead(target, kind, no, all) {
   const rules = typeof TR_RULES !== 'undefined' ? TR_RULES : [];
   return [
     `Translate the numbered lines below into ${LANG_EN[target] || 'Hebrew'}.` + (all > 1 ? ` This is part ${no} of ${all} of the same document.` : ''),
     KIND_NAME[kind], ...rules,
     'Translate each line separately and start it with its own [number] marker, exactly like the input. Return every number once: do not merge, split or skip lines.',
-    'Answer with only one code block that holds the translated lines, with nothing before or after it.',
-    '', ...lines.map((t, i) => `[${i + 1}] ${t}`)
+    'Answer with only one code block that holds the translated lines, with nothing before or after it.', ''
   ].join('\n');
 }
+const chatLines = lines => lines.map((t, i) => `[${i + 1}] ${t}`).join('\n');
 function readNumbered(raw) {
   let t = String(raw || '');
   const f = /```[^\n]*\n([\s\S]*?)(```|$)/.exec(t); if (f) t = f[1];
@@ -370,7 +384,7 @@ const chatVia = (card, kind) => (items, target) => new Promise(resolve => {
     for (const i of idx) { const L = items[i].length + 8; if (p.length && len + L > CHAT_PART) { out.push(p); p = []; len = 0; } p.push(i); len += L; }
     if (p.length) out.push(p); return out;
   };
-  let parts = split(items.map((_, i) => i)), k = 0, round = 1, opened = false, waiting = false, text = '';
+  let parts = split(items.map((_, i) => i)), k = 0, round = 1, waiting = false, text = '';
   const cleanup = () => { waiting = false; chatPaste = null; removeEventListener('focus', onBack); document.removeEventListener('visibilitychange', onBack); };
   const finish = () => { cleanup(); card.clear(); resolve({ res }); };
   card.onStop = finish;
@@ -398,36 +412,53 @@ const chatVia = (card, kind) => (items, target) => new Promise(resolve => {
     try { const p = await navigator.permissions.query({ name: 'clipboard-read' }); if (p.state !== 'granted') return; take(await navigator.clipboard.readText()); } catch (_) {}
   };
   const showArea = () => { card.area.hidden = false; card.area.dir = 'auto'; card.area.value = ''; card.area.placeholder = 'הדביקו כאן את התשובה של Claude (Ctrl+V)'; card.area.oninput = () => { if (take(card.area.value)) card.area.value = ''; }; card.area.focus(); };
-  const waitBtns = () => [
-    { t: 'הדבקת התשובה', pri: 1, fn: async () => { try { const t = await navigator.clipboard.readText(); if (t && take(t)) return; } catch (_) {} showArea(); } },
-    { t: 'העתקה שוב', fn: () => copy() },
-    { t: "פתיחת Claude", fn: () => window.open(CHAT_URL, '_blank', 'noopener') }
-  ];
-  const copy = async () => {
-    text = chatPrompt(parts[k].map(i => items[i]), target, kind, k + 1, parts.length);
-    let ok = true; try { await navigator.clipboard.writeText(text); } catch (_) { ok = false; }
-    if (!opened) { window.open(CHAT_URL, '_blank', 'noopener'); opened = true; }
+  let where = openWhere();
+  const other = () => where === 'app' ? { t: 'לא נפתח? בדפדפן', w: 'web' } : isPhone() ? null : { t: 'באפליקציית Claude', w: 'app' };
+  const waitBtns = () => {
+    const o = other();
+    return [
+      { t: 'הדבקת התשובה', pri: 1, fn: async () => { try { const t = await navigator.clipboard.readText(); if (t && take(t)) return; } catch (_) {} showArea(); } },
+      { t: 'פתיחה שוב', fn: () => send(where) },
+      ...(o ? [{ t: o.t, fn: () => { where = o.w; setWhere(o.w); send(o.w); } }] : [])
+    ];
+  };
+  const back = "כשהתשובה מגיעה, מעתיקים אותה (כפתור ההעתקה מתחת לתשובה) וחוזרים לכאן.";
+  // a new chat for each part, with the part already written in it when the link can hold it
+  const send = async w => {
+    const head = chatHead(target, kind, k + 1, parts.length), lines = chatLines(parts[k].map(i => items[i]));
+    text = head + lines;
+    const whole = encodeURIComponent(text).length <= Q_MAX;
+    const clip = whole ? text : lines;
+    let ok = true; try { await navigator.clipboard.writeText(clip); } catch (_) { ok = false; }
+    openClaude(w, whole ? text : head);
     waiting = true;
     chatPaste = onPaste; addEventListener('focus', onBack); document.addEventListener('visibilitychange', onBack);
-    if (ok) card.ask(of() + "הועתק. בצ'אט של Claude מדביקים (Ctrl+V) ושולחים. כשהתשובה מגיעה, מעתיקים אותה (כפתור ההעתקה מתחת לתשובה) וחוזרים לכאן.", waitBtns());
+    const app = w === 'app' ? 'באפליקציית Claude' : 'ב-Claude';
+    if (whole) card.ask(of() + `נפתח צ'אט חדש ${app}, והטקסט כבר כתוב בו. לוחצים שליחה. ` + back, waitBtns());
+    else if (ok) card.ask(of() + `נפתח צ'אט חדש ${app} עם ההנחיה. הטקסט ארוך, אז הוא הועתק: מדביקים אותו (Ctrl+V) בסוף ההודעה ושולחים. ` + back, waitBtns());
     else {
-      // no clipboard: the request waits in the box, selected, for Ctrl+C
-      card.ask(of() + "העתיקו את הטקסט שבתיבה (Ctrl+C), הדביקו בצ'אט של Claude ושלחו. אחר כך העתיקו את התשובה וחזרו לכאן.", waitBtns());
-      card.area.hidden = false; card.area.dir = 'ltr'; card.area.value = text; card.area.oninput = null; card.area.select();
+      // no clipboard: the lines wait in the box, selected, for Ctrl+C
+      card.ask(of() + `נפתח צ'אט חדש ${app} עם ההנחיה. מעתיקים את הטקסט שבתיבה (Ctrl+C), מדביקים בסוף ההודעה ושולחים. ` + back, waitBtns());
+      card.area.hidden = false; card.area.dir = 'auto'; card.area.value = lines; card.area.oninput = null; card.area.select();
     }
   };
   const next = () => {
     card.area.hidden = true; card.area.value = '';
     if (k < parts.length) {
-      const first = !opened;
-      return card.ask(of() + (first ? "התרגום יעבור דרך הצ'אט של Claude שלך. לוחצים, סימן מעתיק את הטקסט ופותח את Claude." : 'החלק הקודם נכנס. ממשיכים באותו צ\'אט עם החלק הבא.'),
-        [{ t: first ? 'העתקה ופתיחת Claude' : 'העתקת החלק הבא', pri: 1, fn: () => copy() }]);
+      if (!where) return card.ask(of() + "התרגום יעבור דרך Claude שלך (המנוי, בלי מפתח). איפה לפתוח את הצ'אט?", [
+        { t: 'באפליקציית Claude', pri: 1, fn: () => { where = 'app'; setWhere('app'); send('app'); } },
+        { t: 'בדפדפן', fn: () => { where = 'web'; setWhere('web'); send('web'); } }
+      ]);
+      const first = k === 0 && round === 1;
+      return card.ask(of() + (first ? "התרגום יעבור דרך Claude שלך (המנוי, בלי מפתח). לוחצים, ונפתח צ'אט עם הטקסט." : 'החלק הקודם נכנס. ממשיכים לחלק הבא, בצ\'אט חדש.'),
+        [{ t: first ? 'פתיחת Claude' : 'פתיחת החלק הבא', pri: 1, fn: () => send(where) },
+         ...(first && other() ? [{ t: other().w === 'app' ? 'באפליקציה' : 'בדפדפן', fn: () => { where = other().w; setWhere(where); send(where); } }] : [])]);
     }
     const left = items.map((_, i) => i).filter(i => !res[i]);
     if (!left.length || round >= 3) return finish();
     round++; parts = split(left); k = 0;
     card.ask(`${left.length} שורות לא חזרו מתורגמות. לשלוח אותן שוב לצ'אט?`, [
-      { t: 'כן, להעתיק אותן', pri: 1, fn: () => copy() },
+      { t: 'כן, לשלוח אותן', pri: 1, fn: () => send(where || 'web') },
       { t: 'לסיים בלעדיהן', fn: finish }
     ]);
   };
