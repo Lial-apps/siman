@@ -80,10 +80,11 @@ function units(doc, kind) {
 // checks each answer and sends again whatever came back missing or untranslated
 const KIND_NAME = { docx: 'This is a Word document.', xlsx: 'This is an Excel spreadsheet: each line is one cell.', pptx: 'This is a PowerPoint presentation: each line is one paragraph on a slide.' };
 const linesOf = u => u.text.split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim());
-async function translateTexts(list, target, progress, kind, stop) {
-  if (typeof trLines !== 'function' || typeof callTranslate !== 'function') throw new Error('שירות התרגום לא נטען');
+// via: another way to translate the lines, with the same answer shape as trLines (6.10.5: the Claude-chat bridge)
+async function translateTexts(list, target, progress, kind, stop, via) {
+  if (!via && (typeof trLines !== 'function' || typeof callTranslate !== 'function')) throw new Error('שירות התרגום לא נטען');
   const uniq = [...new Set(list.filter(t => LETTER.test(t)))];
-  const R = await trLines(uniq, target, { intro: KIND_NAME[kind], stop, progress: f => progress && progress(`מתרגם… ${Math.round(f * 100)}%`) });
+  const R = await (via || trLines)(uniq, target, { intro: KIND_NAME[kind], stop, progress: f => progress && progress(`מתרגם… ${Math.round(f * 100)}%`) });
   if (stop && stop()) throw new Error('STOPPED');
   if (R.error && !R.res) throw new Error(typeof errText === 'function' ? errText(R.error) : String(R.error.error || R.error));
   const map = new Map(); uniq.forEach((t, i) => { if (R.res[i]) map.set(t, R.res[i]); });
@@ -142,7 +143,7 @@ const PARTS = {
   pptx: n => /^ppt\/slides\/slide\d+\.xml$/.test(n),
   xlsx: n => n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(n),
 };
-async function translateBytes(kind, bytes, target, progress, stop) {
+async function translateBytes(kind, bytes, target, progress, stop, via) {
   if (!window.JSZip && typeof loadScript === 'function') await loadScript('jszip.min.js');
   if (!window.JSZip) throw new Error('ספריית הקבצים לא נטענה');
   const zip = await JSZip.loadAsync(bytes);
@@ -157,7 +158,7 @@ async function translateBytes(kind, bytes, target, progress, stop) {
   }
   if (!all.length) throw new Error('לא נמצא בקובץ טקסט לתרגום');
   const rtl = !!RTL[target];
-  const { map, missing, partial } = await translateTexts(all.flatMap(linesOf), target, progress, kind, stop);
+  const { map, missing, partial } = await translateTexts(all.flatMap(linesOf), target, progress, kind, stop, via);
   if (!map.size) throw new Error(partial || 'התרגום לא החזיר תוצאה. נסו שוב');
   let n = 0, left = 0;
   for (const d of docs) {
@@ -228,6 +229,13 @@ const CSS = `
 .otr-run button.pri{background:#E0A100;border-color:#E0A100;font-weight:600}
 .otr-run button[hidden]{display:none}
 .otr-run button:focus-visible{outline:2px solid #2F5BB7;outline-offset:1px}
+/* 6.10.5: the steps of the Claude-chat bridge */
+.otr-run{flex-wrap:wrap}
+.otr-run.ask{max-width:min(440px,calc(100vw - 36px))}
+.otr-run.ask .otr-spin{display:none}
+.otr-steps{display:flex;gap:6px;flex-wrap:wrap;width:100%}
+.otr-paste{width:100%;box-sizing:border-box;font:inherit;font-size:13px;border:1px solid #CBD3DF;border-radius:8px;padding:6px 8px;resize:vertical;color:#1B1C1F;background:#F6F8FB}
+.otr-steps[hidden],.otr-paste[hidden]{display:none}
 @keyframes otrSpin{to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion:reduce){.otr-run .otr-spin{animation:none}}
 @media (max-width:600px){.otr-run{right:10px;left:10px;bottom:64px;max-width:none}}
@@ -242,7 +250,7 @@ const WHO = [['builtin', 'מובנה · חינם'], ['claude', 'Claude שלי (�
 const WHO_NOTE = {
   builtin: 'מתרגם: התרגום המובנה של סימן. חינם, בלי הגדרה.',
   claude: 'מתרגם: Claude שלך, עם המפתח שנשמר במכשיר הזה. אם אין בו קרדיט, התרגום נעשה בתרגום המובנה.',
-  chat: "בוחרים שפה, ונפתח צ'אט חדש ב-Claude עם הנחיה מוכנה. שם מצרפים את הקובץ ושולחים. זה משתמש במנוי Claude שלך, בלי מפתח."
+  chat: "סימן מעתיק את הטקסט של הקובץ, אתם מדביקים אותו בצ'אט של Claude, ומעתיקים את התשובה בחזרה. התרגום נכנס לקובץ באותו עיצוב. משתמש במנוי Claude שלך, בלי מפתח."
 };
 function pickLang(app) {
   injectCss();
@@ -269,11 +277,8 @@ function pickLang(app) {
       if (busy) return;
       const b = e.target.closest('[data-l]');
       if (b) {
-        if (who === 'chat') {
-          if (typeof window.trChat === 'function') await window.trChat(b.dataset.l, app);
-          fin(null); say(`נפתח צ'אט חדש ב-Claude עם ההנחיה (היא גם הועתקה). שמרו את הקובץ, צרפו אותו שם (📎) ושלחו. זה משתמש במנוי Claude שלך.`); return;
-        }
-        return fin(b.dataset.l);
+        // 6.10.5: through the person's own Claude chat, the translation still comes back into the file
+        return fin(who === 'chat' ? { l: b.dataset.l, chat: true } : { l: b.dataset.l });
       }
       const w = e.target.closest('[data-w]');
       if (w) {
@@ -298,26 +303,142 @@ function runCard() {
   injectCss();
   const old = document.getElementById('otrRun'); if (old) old.remove();
   const c = document.createElement('div'); c.id = 'otrRun'; c.className = 'otr-run'; c.setAttribute('role', 'status'); c.setAttribute('aria-live', 'polite');
-  c.innerHTML = '<span class="otr-spin" aria-hidden="true"></span><span class="otr-msg"></span><button type="button" class="pri" data-open hidden>פתיחה</button><button type="button" data-stop>עצירה</button><button type="button" data-close hidden aria-label="סגירה">✕</button>';
+  c.innerHTML = '<span class="otr-spin" aria-hidden="true"></span><span class="otr-msg"></span><button type="button" class="pri" data-open hidden>פתיחה</button><button type="button" data-stop>עצירה</button><button type="button" data-close hidden aria-label="סגירה">✕</button>'
+    + '<div class="otr-steps" hidden></div><textarea class="otr-paste" hidden rows="3" aria-label="התשובה של Claude"></textarea>';
   document.body.append(c);
   const msg = c.querySelector('.otr-msg'), bOpen = c.querySelector('[data-open]'), bStop = c.querySelector('[data-stop]'), bClose = c.querySelector('[data-close]');
+  const steps = c.querySelector('.otr-steps'), area = c.querySelector('.otr-paste');
   const card = {
-    stopped: false,
+    stopped: false, onStop: null, area,
     set: t => { if (!card.stopped) msg.textContent = t; },
+    // a step that waits for the person: a sentence and its buttons (the Claude-chat bridge)
+    ask: (t, btns) => {
+      if (card.stopped) return;
+      c.classList.add('ask'); msg.textContent = t; steps.innerHTML = ''; steps.hidden = !btns.length;
+      for (const x of btns) {
+        const b = document.createElement('button'); b.type = 'button'; b.textContent = x.t; if (x.pri) b.className = 'pri';
+        b.onclick = () => x.fn(b); steps.append(b);
+      }
+      const f = steps.querySelector('.pri'); if (f) f.focus({ preventScroll: true });
+    },
+    clear: () => { c.classList.remove('ask'); steps.innerHTML = ''; steps.hidden = true; area.hidden = true; area.value = ''; },
     end: (t, cls, onOpen) => {
-      c.classList.add(cls); msg.textContent = t; bStop.hidden = true; bClose.hidden = false;
+      card.clear(); c.classList.add(cls); msg.textContent = t; bStop.hidden = true; bClose.hidden = false;
       if (onOpen) { bOpen.hidden = false; bOpen.onclick = async () => { c.remove(); await onOpen(); }; bOpen.focus({ preventScroll: true }); }
     }
   };
-  bStop.onclick = () => { card.stopped = true; bStop.disabled = true; msg.textContent = 'עוצר את התרגום…'; };
+  bStop.onclick = () => { card.stopped = true; bStop.disabled = true; msg.textContent = 'עוצר את התרגום…'; if (card.onStop) card.onStop(); };
   bClose.onclick = () => c.remove();
   return card;
 }
+/* ------------------------------------------------------------ 6.10.5: the bridge to the person's own Claude chat
+   A website cannot use someone's Claude subscription by itself, so the person carries the text across:
+   סימן copies the file's text as numbered lines with a ready request, the person pastes it into a Claude chat,
+   then copies Claude's answer back. סימן catches the answer (a paste anywhere in סימן, the "הדבקת התשובה"
+   button, or by itself when the tab comes back and reading the clipboard is already allowed) and writes the
+   translation into the file exactly as the other translations do, so the design stays. A long file goes in parts. */
+// the editors catch every paste on the window first (and stop it), so the bridge listens from the moment this
+// file loads, before any editor opens: then its listener runs before theirs
+let chatPaste = null;
+addEventListener('paste', e => { if (chatPaste) chatPaste(e); }, true);
+const CHAT_URL = 'https://claude.ai/new';
+const CHAT_PART = 10000; // characters per message
+const LANG_EN = { he: 'Hebrew', en: 'English', ru: 'Russian', ar: 'Arabic', fr: 'French', es: 'Spanish' };
+function chatPrompt(lines, target, kind, no, all) {
+  const rules = typeof TR_RULES !== 'undefined' ? TR_RULES : [];
+  return [
+    `Translate the numbered lines below into ${LANG_EN[target] || 'Hebrew'}.` + (all > 1 ? ` This is part ${no} of ${all} of the same document.` : ''),
+    KIND_NAME[kind], ...rules,
+    'Translate each line separately and start it with its own [number] marker, exactly like the input. Return every number once: do not merge, split or skip lines.',
+    'Answer with only one code block that holds the translated lines, with nothing before or after it.',
+    '', ...lines.map((t, i) => `[${i + 1}] ${t}`)
+  ].join('\n');
+}
+function readNumbered(raw) {
+  let t = String(raw || '');
+  const f = /```[^\n]*\n([\s\S]*?)(```|$)/.exec(t); if (f) t = f[1];
+  if (typeof parseNumbered === 'function') return parseNumbered(t);
+  const out = {};
+  for (const line of t.split('\n')) { const m = /^\s*\[\s*(\d{1,4})\s*\]\s*(.*)$/.exec(line); if (m) out[+m[1]] = m[2].trim(); }
+  return out;
+}
+const chatVia = (card, kind) => (items, target) => new Promise(resolve => {
+  const res = items.map(() => null);
+  const good = (s, t) => (typeof trGood === 'function' ? trGood(s, t, target) : !!t);
+  const split = idx => {
+    const out = []; let p = [], len = 0;
+    for (const i of idx) { const L = items[i].length + 8; if (p.length && len + L > CHAT_PART) { out.push(p); p = []; len = 0; } p.push(i); len += L; }
+    if (p.length) out.push(p); return out;
+  };
+  let parts = split(items.map((_, i) => i)), k = 0, round = 1, opened = false, waiting = false, text = '';
+  const cleanup = () => { waiting = false; chatPaste = null; removeEventListener('focus', onBack); document.removeEventListener('visibilitychange', onBack); };
+  const finish = () => { cleanup(); card.clear(); resolve({ res }); };
+  card.onStop = finish;
+  const of = () => parts.length > 1 ? `חלק ${k + 1} מתוך ${parts.length}: ` : '';
+  // is this Claude's answer to the part that was sent? (and not the request itself, pasted back by mistake)
+  const take = raw => {
+    if (!waiting) return false;
+    const got = readNumbered(raw), part = parts[k];
+    let n = 0, same = 0;
+    part.forEach((i, j) => { const t = (got[j + 1] || '').replace(/[‎‏‪-‮⁦-⁩﻿]/g, '').trim(); if (!t) return; if (t === items[i]) same++; if (good(items[i], t)) { res[i] = t; n++; } });
+    if (!n) {
+      if (Object.keys(got).length) card.ask(of() + (same ? 'זה הטקסט ששלחנו, לא התשובה. ' : 'התשובה לא נראית כמו תרגום של החלק הזה. ') + "העתיקו את כל התשובה של Claude (כפתור ההעתקה מתחת לתשובה) וחזרו לכאן.", waitBtns());
+      return false;
+    }
+    waiting = false; k++; next(); return true;
+  };
+  const onPaste = e => {
+    const t = e.clipboardData && e.clipboardData.getData('text/plain');
+    if (!t || !/\[\s*\d+\s*\]/.test(t)) return;
+    // the request itself, pasted back by mistake, does not land in the document either
+    if (take(t) || /Translate the numbered lines below/.test(t)) { e.preventDefault(); e.stopImmediatePropagation(); }
+  };
+  const onBack = async () => {
+    if (!waiting || document.visibilityState === 'hidden') return;
+    try { const p = await navigator.permissions.query({ name: 'clipboard-read' }); if (p.state !== 'granted') return; take(await navigator.clipboard.readText()); } catch (_) {}
+  };
+  const showArea = () => { card.area.hidden = false; card.area.dir = 'auto'; card.area.value = ''; card.area.placeholder = 'הדביקו כאן את התשובה של Claude (Ctrl+V)'; card.area.oninput = () => { if (take(card.area.value)) card.area.value = ''; }; card.area.focus(); };
+  const waitBtns = () => [
+    { t: 'הדבקת התשובה', pri: 1, fn: async () => { try { const t = await navigator.clipboard.readText(); if (t && take(t)) return; } catch (_) {} showArea(); } },
+    { t: 'העתקה שוב', fn: () => copy() },
+    { t: "פתיחת Claude", fn: () => window.open(CHAT_URL, '_blank', 'noopener') }
+  ];
+  const copy = async () => {
+    text = chatPrompt(parts[k].map(i => items[i]), target, kind, k + 1, parts.length);
+    let ok = true; try { await navigator.clipboard.writeText(text); } catch (_) { ok = false; }
+    if (!opened) { window.open(CHAT_URL, '_blank', 'noopener'); opened = true; }
+    waiting = true;
+    chatPaste = onPaste; addEventListener('focus', onBack); document.addEventListener('visibilitychange', onBack);
+    if (ok) card.ask(of() + "הועתק. בצ'אט של Claude מדביקים (Ctrl+V) ושולחים. כשהתשובה מגיעה, מעתיקים אותה (כפתור ההעתקה מתחת לתשובה) וחוזרים לכאן.", waitBtns());
+    else {
+      // no clipboard: the request waits in the box, selected, for Ctrl+C
+      card.ask(of() + "העתיקו את הטקסט שבתיבה (Ctrl+C), הדביקו בצ'אט של Claude ושלחו. אחר כך העתיקו את התשובה וחזרו לכאן.", waitBtns());
+      card.area.hidden = false; card.area.dir = 'ltr'; card.area.value = text; card.area.oninput = null; card.area.select();
+    }
+  };
+  const next = () => {
+    card.area.hidden = true; card.area.value = '';
+    if (k < parts.length) {
+      const first = !opened;
+      return card.ask(of() + (first ? "התרגום יעבור דרך הצ'אט של Claude שלך. לוחצים, סימן מעתיק את הטקסט ופותח את Claude." : 'החלק הקודם נכנס. ממשיכים באותו צ\'אט עם החלק הבא.'),
+        [{ t: first ? 'העתקה ופתיחת Claude' : 'העתקת החלק הבא', pri: 1, fn: () => copy() }]);
+    }
+    const left = items.map((_, i) => i).filter(i => !res[i]);
+    if (!left.length || round >= 3) return finish();
+    round++; parts = split(left); k = 0;
+    card.ask(`${left.length} שורות לא חזרו מתורגמות. לשלוח אותן שוב לצ'אט?`, [
+      { t: 'כן, להעתיק אותן', pri: 1, fn: () => copy() },
+      { t: 'לסיים בלעדיהן', fn: finish }
+    ]);
+  };
+  next();
+});
 async function open(kind) {
   kind = kind || liveKind(); const e = ED[kind]; if (!e) return;
   if (running) { say('תרגום אחר עדיין רץ. ההתקדמות מופיעה בפינת המסך.'); return; }
   const A = window[e.api]; if (!A || !A._test || typeof A._test[e.build] !== 'function') { say('התרגום לא זמין בעורך הזה'); return; }
-  const target = await pickLang(e.app); if (!target) return;
+  const pick = await pickLang(e.app); if (!pick) return;
+  const target = pick.l, viaChat = !!pick.chat;
   if (typeof window.trResetNotes === 'function') window.trResetNotes();
   const inp = document.getElementById(e.p + 'Name');
   const base = ((inp && inp.value) || 'קובץ').trim().replace(/\.(docx|xlsx|pptx)$/i, '').replace(new RegExp('(\\s-\\s(' + Object.values(SUF).join('|') + '))+$'), '');
@@ -329,11 +450,11 @@ async function open(kind) {
     // the file is copied as it is now; what is changed in the editor from here on stays in the original only
     const r = await A._test[e.build]();
     const src = r && r.bytes ? r.bytes : r;
-    const res = await translateBytes(kind, src, target, m => card.set(m), () => card.stopped);
+    const res = await translateBytes(kind, src, target, m => card.set(m), () => card.stopped, viaChat ? chatVia(card, kind) : null);
     const name = `${base} - ${SUF[target]}.${kind}`;
     const fn = window[e.open];
     if (typeof fn !== 'function') throw new Error('לא הצלחתי לפתוח את הקובץ המתורגם');
-    const note = typeof costNote === 'function' ? costNote() : '';
+    const note = !viaChat && typeof costNote === 'function' ? costNote() : '';
     const head = res.left ? `התרגום מוכן, אבל ${res.left} שורות לא תורגמו${res.partial ? ' (' + res.partial + ')' : ''}.` : 'התרגום מוכן.';
     card.end(`${head} ⁨${name}⁩`,'done', async () => {
       await fn(res.bytes, name, false);
