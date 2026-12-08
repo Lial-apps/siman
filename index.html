@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.7">סימן</b><span class="ver">6.10.7</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.8">סימן</b><span class="ver">6.10.8</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -2878,8 +2878,9 @@ window.__buildPdf=buildPdf; // used by automated tests
 // after a long job the browser no longer counts the original click, and refuses to open the save window
 const needsGesture=e=>e&&(e.name==='SecurityError'||e.name==='NotAllowedError'||/user gesture|user activation/i.test(e.message||''));
 function askToSave(name,label){return new Promise(res=>{const d=$('readyDlg');$('readyName').textContent=dispName(name);$('readySave').textContent=label||'שמירה';
-  const done=v=>{d.close();$('readySave').onclick=$('readyCancel').onclick=null;res(v);};
-  $('readySave').onclick=()=>done(true);$('readyCancel').onclick=()=>done(false);d.oncancel=()=>done(false);d.showModal();$('readySave').focus();});}
+  // 6.10.7: גם סגירה מבחוץ (Ctrl+K, Alt+Home) מסיימת את ההמתנה, אחרת השמירה נשארת תקועה עד טעינה מחדש
+  let fin=false;const done=v=>{if(fin)return;fin=true;d.onclose=d.oncancel=null;if(d.open)d.close();$('readySave').onclick=$('readyCancel').onclick=null;res(v);};
+  $('readySave').onclick=()=>done(true);$('readyCancel').onclick=()=>done(false);d.oncancel=()=>done(false);d.onclose=()=>done(false);d.showModal();$('readySave').focus();});}
 // Android, above all the installed app, saves a "blob:" link as an empty file (0 bytes):
 // there the file goes inside the link itself (a data: link), which the phone writes in full
 const ANDROID_DL=/Android/i.test(navigator.userAgent);

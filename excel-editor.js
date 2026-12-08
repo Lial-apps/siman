@@ -1017,17 +1017,22 @@ function restore(snap){for(const s of snap){const sh=X.st.sheets[s.i];Object.ass
 const HIST_CELLS=1500000;
 const snapCells=snap=>snap.reduce((n,s)=>n+s.cells.size,0);
 const cloneSnap=snap=>snap.map(s=>({...s,cells:new Map([...s.cells].map(([k,v])=>[k,cloneCell(v)]))}));
+// 6.10.7: בשינוי של כל החוברת (הוספה ומחיקה של שורות ועמודות) נשמרים גם קובצי החוברת (טבלאות, תרשימים),
+// השמות המוגדרים ומודלי התרשימים, כדי ש"ביטול" יחזיר גם אותם ולא רק את התאים
+const extSnap=()=>({files:new Map(X.st.files),wb:ser(X.st.wbDoc),cm:X.st.sheets.map(s=>(s.charts||[]).map(c=>c.model?JSON.stringify(c.model):null))});
+function extRestore(e){const f=X.st.files;f.clear();for(const [k,v] of e.files)f.set(k,v);X.st.wbDoc=parseXml(e.wb);X.wbDirty=true;
+  X.st.sheets.forEach((s,i)=>(s.charts||[]).forEach((c,j)=>{const m=e.cm[i]&&e.cm[i][j];if(m)c.model=JSON.parse(m);}));}
 function change(fn,all){
-  const before=snapSheets(all);fn();X.cfVer=(X.cfVer||0)+1;X.dvVer=(X.dvVer||0)+1;X.st.st.dxfs=null;
-  X.hist.splice(X.hi+1);X.hist.push({si:X.si,all:!!all,before,size:snapCells(before)});
+  const before=snapSheets(all),ext=all?extSnap():null;fn();X.cfVer=(X.cfVer||0)+1;X.dvVer=(X.dvVer||0)+1;X.st.st.dxfs=null;
+  X.hist.splice(X.hi+1);X.hist.push({si:X.si,all:!!all,before,ext,size:snapCells(before)});
   let tot=X.hist.reduce((n,h)=>n+h.size*(h.after?2:1),0);
   while(X.hist.length>1&&(X.hist.length>60||tot>HIST_CELLS)){const h=X.hist.shift();tot-=h.size*(h.after?2:1);}
   X.hi=X.hist.length-1;
   for(const s of before)X.st.sheets[s.i].dirty=true;
   X.calc.reset();X.dirty=true;markDirty();render();
 }
-function undo(){X.cfVer=(X.cfVer||0)+1;X.dvVer=(X.dvVer||0)+1;if(X.hi<0)return hint('אין עוד מה לבטל');const h=X.hist[X.hi--];h.after=snapSheets(h.all,h.before.map(s=>s.i));restore(cloneSnap(h.before));X.si=h.si;X.calc.reset();X.dirty=true;markDirty();buildTabs();render();}
-function redo(){X.cfVer=(X.cfVer||0)+1;X.dvVer=(X.dvVer||0)+1;if(X.hi>=X.hist.length-1)return;const h=X.hist[++X.hi];if(!h.after)return;restore(cloneSnap(h.after));X.si=h.si;X.calc.reset();X.dirty=true;markDirty();buildTabs();render();}
+function undo(){X.cfVer=(X.cfVer||0)+1;X.dvVer=(X.dvVer||0)+1;if(X.hi<0)return hint('אין עוד מה לבטל');const h=X.hist[X.hi--];h.after=snapSheets(h.all,h.before.map(s=>s.i));if(h.ext){h.extAfter=extSnap();extRestore(h.ext);}restore(cloneSnap(h.before));X.si=h.si;X.calc.reset();X.dirty=true;markDirty();buildTabs();render();}
+function redo(){X.cfVer=(X.cfVer||0)+1;X.dvVer=(X.dvVer||0)+1;if(X.hi>=X.hist.length-1)return;const h=X.hist[++X.hi];if(!h.after)return;if(h.extAfter)extRestore(h.extAfter);restore(cloneSnap(h.after));X.si=h.si;X.calc.reset();X.dirty=true;markDirty();buildTabs();render();}
 function markDirty(){const s=q('xeState');s.textContent=X.dirty?'שינויים שלא נשמרו':(X.savedOnce?'נשמר':'');s.classList.toggle('dirty',X.dirty);}
 function hint(m){X.opts.toast(m);}
 
