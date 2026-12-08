@@ -371,39 +371,70 @@ function clean(t, kind) {
 }
 
 /* ---------------- the engine (siman-asr-worker.js): runs in the browser, on this device ---------------- */
+/* 6.10.10: עד שני מנועים במקביל במחשב חזק. כשקובץ מתומלל ברקע והקלטה צריכה מנוע אחר (או להפך),
+   כל אחד מקבל עובד משלו במקום להחליף מודל הלוך ושוב. בטלפון או במחשב חלש נשאר מנוע אחד, כדי לא למלא את הזיכרון.
+   עובד נוסף שלא היה בשימוש דקה נסגר. הראשון נשאר תמיד (הוא גם מחזיק את זיהוי הדוברים). */
 const ASR = (() => {
-  let w = null, ready = null, cur = '', seq = 0, onProg = null, device = '';
-  const wait = new Map();
-  function worker() {
-    if (w) return w;
-    w = new Worker(new URL('siman-asr-worker.js', location.href), { type: 'module' });
-    w.onmessage = e => {
+  const lanes = []; let seq = 0, onProg = null, device = '', primary = null, sweepT = 0;
+  const keyOf = spec => spec.key + '|' + (spec.model || '');
+  const roomy = () => !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) && (navigator.deviceMemory || 8) >= 8;
+  function mk() {
+    const L = { w: new Worker(new URL('siman-asr-worker.js', location.href), { type: 'module' }), key: '', ready: null, wait: new Map(), last: Date.now() };
+    L.w.onmessage = e => {
       const d = e.data;
       if (d.type === 'progress') { if (onProg) onProg(d); return; }
-      const p = wait.get(d.id); if (!p) return; wait.delete(d.id);
+      const p = L.wait.get(d.id); if (!p) return; L.wait.delete(d.id); L.last = Date.now();
       if (d.error) p.rej(new Error(d.error)); else p.res(d);
     };
-    w.onerror = e => { const err = new Error((e && e.message) || 'Worker failed'); for (const p of wait.values()) p.rej(err); wait.clear(); w = null; ready = null; cur = ''; };
-    return w;
+    L.w.onerror = e => { const err = new Error((e && e.message) || 'Worker failed'); drop(L, err); };
+    lanes.push(L); return L;
   }
-  const ask = (msg, tr) => new Promise((res, rej) => { const id = ++seq; wait.set(id, { res, rej }); worker().postMessage(Object.assign({ id }, msg), tr || []); });
-  let model = '';
+  function drop(L, err) {
+    try { L.w.terminate(); } catch (_) {}
+    const i = lanes.indexOf(L); if (i >= 0) lanes.splice(i, 1); if (primary === L) primary = lanes[0] || null;
+    for (const p of L.wait.values()) p.rej(err || abortErr()); L.wait.clear();
+  }
+  // עובד נוסף שלא עבד דקה נסגר ומשחרר את הזיכרון
+  function sweep() {
+    clearTimeout(sweepT); if (lanes.length < 2) return;
+    sweepT = setTimeout(() => { for (const L of lanes.slice(1)) if (!L.wait.size && Date.now() - L.last > 60000) drop(L); sweep(); }, 61000);
+  }
+  // איזה עובד מריץ את המנוע הזה: מי שכבר טען אותו; אחרת עובד פנוי (לא עבד ב-15 השניות האחרונות);
+  // אחרת עובד שני, כשיש מקום ואף אחד מהם לא המנוע המדויק (הגדול); ואם אין - הראשון, שמחליף מודל (נכון, רק איטי)
+  function lane(spec) {
+    const k = keyOf(spec);
+    let L = lanes.find(x => x.key === k);
+    if (L) return L;
+    if (!lanes.length) return mk();
+    L = lanes.find(x => !x.wait.size && Date.now() - x.last > 15000);
+    if (L) return L;
+    if (lanes.length < 2 && roomy() && spec.key !== 'acc' && !lanes.some(x => /^acc\|/.test(x.key))) { const n = mk(); sweep(); return n; }
+    return lanes[0];
+  }
+  const ask = (L, msg, tr) => new Promise((res, rej) => { const id = ++seq; L.last = Date.now(); L.wait.set(id, { res, rej }); L.w.postMessage(Object.assign({ id }, msg), tr || []); });
+  const first = () => lanes[0] || mk();
   return {
     get device() { return device; },
-    get engine() { return cur; },
+    get engine() { return primary ? primary.key : ''; },
     // spec: { key: 'he' | 'multi' | 'acc', model } (see engineFor)
     load(spec, progress) {
-      const k = spec.key + '|' + (spec.model || ''); onProg = progress || null;
-      if (ready && cur === k) return ready;
-      cur = k; model = spec.model || '';
-      ready = ask({ type: 'load', engine: spec.key, model }).then(d => { device = d.device; return d; }, e => { ready = null; cur = ''; throw e; });
-      return ready;
+      const k = keyOf(spec), L = lane(spec); onProg = progress || null; primary = L;
+      if (L.ready && L.key === k) return L.ready;
+      L.key = k;
+      L.ready = ask(L, { type: 'load', engine: spec.key, model: spec.model || '' }).then(d => { device = d.device; return d; }, e => { L.ready = null; L.key = ''; throw e; });
+      return L.ready;
     },
     // 6.10.9: המנוע נמסר בכל קריאה (spec), כדי שקובץ ברקע לא יעבור למנוע של הקלטה שהתחילה באמצע
-    text: (pcm, lang, spec) => ask({ type: 'run', audio: pcm, lang: lang || 'he', engine: (spec ? spec.key : cur.split('|')[0]) || undefined, model: (spec ? spec.model : model) || undefined }, [pcm.buffer]),
-    call: (msg, tr) => ask(msg, tr),
-    dzLoad(progress) { onProg = progress || null; return ask({ type: 'dz-load' }); },
-    stop() { if (!w) return; w.terminate(); w = null; ready = null; cur = ''; for (const p of wait.values()) p.rej(abortErr()); wait.clear(); },
+    text(pcm, lang, spec) {
+      const L = spec ? lane(spec) : (primary || first());
+      if (spec && L.key !== keyOf(spec)) { L.key = keyOf(spec); L.ready = null; }
+      const [key, model] = (spec ? keyOf(spec) : L.key).split('|');
+      return ask(L, { type: 'run', audio: pcm, lang: lang || 'he', engine: key || undefined, model: model || undefined }, [pcm.buffer]);
+    },
+    // זיהוי הדוברים שומר מצב בעובד, ולכן תמיד בעובד הראשון
+    call: (msg, tr) => ask(first(), msg, tr),
+    dzLoad(progress) { onProg = progress || null; return ask(first(), { type: 'dz-load' }); },
+    stop() { clearTimeout(sweepT); for (const L of lanes.slice()) drop(L); primary = null; },
   };
 })();
 async function cached(u) { try { const c = await caches.open('transformers-cache'); return !!(await c.match(u) || await c.match(u.replace('https://huggingface.co/', VOICE_URL + 'hf/'))); } catch (_) { return false; } }

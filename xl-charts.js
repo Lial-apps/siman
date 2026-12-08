@@ -404,6 +404,51 @@ function patchXml(text,p){
         else s.insertBefore(nd,chs(s,NC).find(e=>/^(trendline|errBars|cat|val|xVal|yVal|bubbleSize|smooth|shape|bubble3D|extLst)$/.test(e.localName))||null);}}}
   return'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'+new XMLSerializer().serializeToString(d.documentElement);
 }
+// 6.10.10: שינוי נתונים, טווח, סדרות או סוג בתרשים פשוט (קבוצה אחת, ציר ערכים אחד, לא פיזור) נעשה בתוך ה-XML המקורי:
+// אותו סוג - כל סדרה שומרת את העיצוב שלה (צבעים, סמנים, תוויות) ורק השם, הקטגוריות והערכים מתחלפים;
+// סוג אחר - רק קבוצת התרשים מתחלפת, והצירים, הכותרת, המקרא והרקע נשארים. p = שינויי כותרת / מקרא / תוויות.
+// מחזיר null כשאי אפשר (ואז התרשים נכתב מחדש כמו קודם)
+function graftXml(text,m,cells,opt={},p={}){
+  const d=xml(text);if(!d)return null;const chart=c1(d.documentElement,'chart');const pa=chart&&c1(chart,'plotArea');if(!pa)return null;
+  const groups=chs(pa,NC).filter(e=>KIND[e.localName]);
+  if(groups.length!==1||chs(pa,NC,'valAx').length>1||KIND[groups[0].localName]==='scatter'||m.type==='scatter')return null;
+  const nd=xml(chartXml(m,cells,opt));const npa=nd&&c1(c1(nd.documentElement,'chart'),'plotArea');if(!npa)return null;
+  const ng=chs(npa,NC).find(e=>KIND[e.localName]);if(!ng)return null;
+  const g=groups[0],imp=e=>d.importNode(e,true);
+  const isAx=e=>/^(catAx|valAx|dateAx|serAx)$/.test(e.localName);
+  const pieNew=!chs(npa,NC).some(isAx),pieOld=!chs(pa,NC).some(isAx);
+  if(g.localName===ng.localName){
+    const dir0=val(g,'barDir',null);
+    for(const k of ['barDir','grouping','holeSize']){const a=c1(ng,k),b=c1(g,k);if(a&&b)b.setAttribute('val',a.getAttribute('val'));}
+    const dir1=val(g,'barDir',null);
+    if(dir0&&dir1&&dir0!==dir1){const ca=chs(pa,NC).find(e=>/^(catAx|dateAx)$/.test(e.localName)),va=c1(pa,'valAx');
+      const set=(ax,v)=>{const e=ax&&c1(ax,'axPos');if(e)e.setAttribute('val',v);};set(ca,dir1==='bar'?'l':'b');set(va,dir1==='bar'?'b':'l');}
+    const olds=chs(g,NC,'ser'),news=chs(ng,NC,'ser');
+    // הסדר בתוך סדרה: idx, order, tx, spPr ... cat, val ...
+    const place=(s,el)=>{const n=el.localName;
+      const after=n==='tx'?['order','idx']:n==='cat'?['dLbls','trendline','errBars','dPt','explosion','pictureOptions','invertIfNegative','marker','spPr','tx','order']:['cat','dLbls','trendline','errBars','dPt','explosion','pictureOptions','invertIfNegative','marker','spPr','tx','order'];
+      for(const a of after){const ks=chs(s,NC,a);if(ks.length){s.insertBefore(el,ks[ks.length-1].nextSibling);return;}}
+      s.insertBefore(el,s.firstChild);};
+    news.forEach((ns,i)=>{
+      const s=olds[i];
+      if(!s){const last=chs(g,NC,'ser').pop();g.insertBefore(imp(ns),last?last.nextSibling:(chs(g,NC).find(e=>!/^(barDir|grouping|varyColors)$/.test(e.localName))||null));return;}
+      for(const k of ['idx','order']){const e=c1(s,k);if(e)e.setAttribute('val',String(i));}
+      for(const k of ['tx','cat','val']){const a=c1(ns,k),b=c1(s,k);
+        if(a&&b)s.replaceChild(imp(a),b);else if(b)s.removeChild(b);else if(a)place(s,imp(a));}
+    });
+    for(const s of olds.slice(news.length))g.removeChild(s);
+  }else{
+    const ids=chs(g,NC,'axId').map(e=>e.getAttribute('val'));const ni=imp(ng);
+    if(!pieNew&&!pieOld){if(ids.length!==2)return null;chs(ni,NC,'axId').forEach((e,i)=>e.setAttribute('val',ids[i]));}
+    pa.replaceChild(ni,g);
+    if(pieNew&&!pieOld){for(const ax of chs(pa,NC).filter(isAx))pa.removeChild(ax);}
+    else if(!pieNew&&pieOld){const before=c1(pa,'dTable')||c1(pa,'spPr')||c1(pa,'extLst');for(const ax of chs(npa,NC).filter(isAx))pa.insertBefore(imp(ax),before);}
+    else{const horiz=m.type==='bar'&&m.dir==='bar';const ca=chs(pa,NC).find(e=>/^(catAx|dateAx)$/.test(e.localName)),va=c1(pa,'valAx');
+      const set=(ax,v)=>{const e=ax&&c1(ax,'axPos');if(e)e.setAttribute('val',v);};set(ca,horiz?'l':'b');set(va,horiz?'b':'l');}
+  }
+  const out='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'+new XMLSerializer().serializeToString(d.documentElement);
+  return p&&Object.keys(p).length?patchXml(out,p):out;
+}
 // the anchor that places a chart over the cells
 function anchorXml(from,to,rid,id,name){
   const P=(t,p)=>`<xdr:${t}><xdr:col>${p.c}</xdr:col><xdr:colOff>${Math.round(p.co*EMU)}</xdr:colOff><xdr:row>${p.r}</xdr:row><xdr:rowOff>${Math.round(p.ro*EMU)}</xdr:rowOff></xdr:${t}>`;
@@ -411,5 +456,5 @@ function anchorXml(from,to,rid,id,name){
 }
 
 window.XL_CHARTS={NS:{c:NC,a:NA,r:NR,xdr:NX,rel:NREL},RT_CHART,RT_DRAW,CT_CHART,CT_DRAW,EMU,
-  accents,parse,readSheet,svg,chartXml,patchXml,anchorXml,data,splitRef,refText,fmtNum,autoColor,relsPath,resolve,rels};
+  accents,parse,readSheet,svg,chartXml,patchXml,graftXml,anchorXml,data,splitRef,refText,fmtNum,autoColor,relsPath,resolve,rels};
 })();

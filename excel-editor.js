@@ -2734,9 +2734,11 @@ function chartDialog(idx){
       // 6.10.9: רק כותרת / מקרא / ערכים השתנו: מתקנים אותם בקובץ המקורי במקום לכתוב את כל התרשים מחדש
       if(!g&&type===type0&&st.keep.every(Boolean)){const p={};
         if((m.title||null)!==(om.title||null))p.title=m.title||null;if((m.legend||null)!==(om.legend||null))p.legend=m.legend||null;if(!!m.labels!==!!om.labels)p.labels=!!m.labels;
-        old.patch={...(old.patch||{}),...p};old.model={...om,title:m.title,legend:m.legend,labels:m.labels,series:om.series.map(s=>({...s,labels:m.labels}))};}
+        if(old.graft)old.graft={...old.graft,...p};else old.patch={...(old.patch||{}),...p};/* 6.10.10: שינוי שממתין בתוך הקובץ נשאר שם */old.model={...om,title:m.title,legend:m.legend,labels:m.labels,series:om.series.map(s=>({...s,labels:m.labels}))};}
       else if(om.groups>1||om.axes>1||om.type==='scatter'){hint('בתרשים הזה (משולב, עם ציר משני או פיזור) אפשר לשנות כאן רק את הכותרת, המקרא והערכים על התרשים. שינויים אחרים עושים ב-Excel');return;}
-      else{old.patch=null;old.model=m;}
+      else{// 6.10.10: נתונים, טווח או סוג: בתוך הקובץ המקורי (graftXml), עם שינויי הכותרת, המקרא והתוויות שעוד לא נשמרו
+        const p={...(old.graft||{}),...(old.patch||{})};if((m.title||null)!==(om.title||null))p.title=m.title||null;if((m.legend||null)!==(om.legend||null))p.legend=m.legend||null;if(!!m.labels!==!!om.labels)p.labels=!!m.labels;
+        old.graft=p;old.patch=null;old.model=m;}
       old.changed=true;X.chartSel=idx;}
     else{
       // next to the data, like Excel: a column after the table, about 480 × 288 pixels
@@ -2788,6 +2790,8 @@ function flushCharts(){
         continue;
       }
       if(c.changed&&c.patch){const s0=txt(files,c.part),nx=s0&&XC.patchXml(s0,c.patch);if(nx)put(files,c.part,nx);c.patch=null;c.changed=false;}// 6.10.9: רק התיקון
+      if(c.changed&&c.graft){const s0=txt(files,c.part);let nx=null;try{nx=s0&&XC.graftXml(s0,c.model,chartCells,{acc:chAcc()},c.graft);}catch(e){console.warn('graft',e);}
+        c.graft=null;if(nx){put(files,c.part,nx);c.changed=false;}}// 6.10.10: בלי לכתוב את כל התרשים מחדש; אם לא הצליח - כתיבה מחדש כמו קודם
       if(c.changed){
         put(files,c.part,XC.chartXml(c.model,chartCells,{acc:chAcc()}));
         // the new chart text has no pictures or shapes of its own: only Excel's style and colour files stay linked
