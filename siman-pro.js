@@ -169,7 +169,7 @@ function stampDialog() {
   };
   dlg.querySelectorAll('input[data-k]').forEach(i => { i.value = o[i.dataset.k] || ''; i.oninput = () => { o[i.dataset.k] = i.value.trim(); redraw(); }; });
   dlg.querySelectorAll('.pro-st-seg button').forEach(b => b.onclick = () => { o[b.closest('.pro-st-seg').dataset.g] = b.dataset.v; redraw(); });
-  dlg.addEventListener('close', () => dlg.remove());
+  dlg.addEventListener('close', () => { removeEventListener('resize', refit); dlg.remove(); });
   dlg.querySelector('[data-a=no]').onclick = () => dlg.close();
   dlg.querySelector('[data-a=go]').onclick = () => {
     if (!o.name && !o.num) { dlg.querySelector('input[data-k=name]').focus(); return; }
@@ -218,7 +218,13 @@ function kiosk(P, cx, cy) {
   const cv = dlg.querySelector('.pk-pad'), g = cv.getContext('2d'), ok = dlg.querySelector('.pk-ok input'), go = dlg.querySelector('[data-a=go]'), nm = dlg.querySelector('.pk-name');
   let ink = false, drawing = false, last = null;
   const size = () => { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; g.lineCap = g.lineJoin = 'round'; g.lineWidth = 3.2 * d; g.strokeStyle = '#14215C'; ink = false; dlg.querySelector('.pk-ph').hidden = false; upd(); };
-  const at = e => { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; return [(e.clientX - r.left) * d, (e.clientY - r.top) * d]; };
+  // 6.10.9: המיקום לפי היחס בין גודל המשטח בפועל לגודל הציור (אחרי סיבוב המכשיר הם לא תמיד תואמים)
+  const at = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / (r.width || 1), (e.clientY - r.top) * cv.height / (r.height || 1)]; };
+  // 6.10.9: סיבוב או שינוי גודל בזמן החתימה: המשטח מותאם מחדש והקו שכבר נחתם נשמר
+  const refit = () => { if (!dlg.isConnected) { removeEventListener('resize', refit); return; } const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1, w = Math.round(r.width * d), hh = Math.round(r.height * d); if (!w || !hh || (w === cv.width && hh === cv.height)) return;
+    const tmp = document.createElement('canvas'); tmp.width = cv.width; tmp.height = cv.height; if (ink) tmp.getContext('2d').drawImage(cv, 0, 0);
+    cv.width = w; cv.height = hh; g.lineCap = g.lineJoin = 'round'; g.lineWidth = 3.2 * d; g.strokeStyle = '#14215C'; if (ink && tmp.width && tmp.height) { const k = Math.min(w / tmp.width, hh / tmp.height); g.drawImage(tmp, 0, 0, tmp.width * k, tmp.height * k); } drawing = false; };
+  addEventListener('resize', refit);
   const upd = () => { go.disabled = !(ink && ok.checked && nm.value.trim()); dlg.querySelector('.pk-st').textContent = !nm.value.trim() ? 'כתבו את השם המלא' : !ink ? 'חתמו במשטח' : !ok.checked ? 'סמנו שקראתם את המסמך' : ''; };
   cv.onpointerdown = e => { drawing = true; last = at(e); try { cv.setPointerCapture(e.pointerId); } catch (_) {} g.beginPath(); g.arc(last[0], last[1], g.lineWidth / 2, 0, 7); g.fillStyle = g.strokeStyle; g.fill(); };
   cv.onpointermove = e => { if (!drawing) return; for (const ev of e.getCoalescedEvents ? e.getCoalescedEvents() : [e]) { const p = at(ev); g.beginPath(); g.moveTo(last[0], last[1]); g.lineTo(p[0], p[1]); g.stroke(); last = p; } if (!ink) { ink = true; dlg.querySelector('.pk-ph').hidden = true; upd(); } };
@@ -256,6 +262,7 @@ const CLOUD = [
   [/siman-share\./, 'שרת הקישורים של סימן'],
   [/api\.anthropic\.com\/v1\/messages/, 'Claude שלך'],
   [/generativelanguage\.googleapis\.com/, 'Google Gemini'],
+  [/www\.googleapis\.com\/(upload\/)?drive\//, 'Google Drive'], // 6.10.9: שמירה ל-Drive (index.html)
 ];
 const pill = h('<button type="button" class="pro-pill" title="מה יוצא מהמכשיר? לחצו לפרטים"><span>🔒 במכשיר</span></button>');
 let live = 0;
@@ -278,7 +285,8 @@ const OUT = [['העוזר החכם: שאלות, סיכום, כרטיסיות, ב
   ['תרגום', 'הטקסט של המסמך (ועם מפתח Claude משלך גם תמונה של כל עמוד שמתורגם בתוך המסמך)', 'Google Gemini, או Anthropic Claude עם מפתח משלך'],
   ['מדף למסמך (כתב יד) ו-Word חכם', 'תמונת העמוד', 'Google Gemini'],
   ['סיכום, שאלות, פרקים ותרגום של תמליל', 'הטקסט של התמליל, בלי השמע', 'Google Gemini'],
-  ['שליחה לחתימה וקישור לצפייה', 'המסמך, לכן נשמר 30 יום', 'שרת הקישורים של סימן (Cloudflare)']];
+  ['שליחה לחתימה וקישור לצפייה', 'המסמך, לכן נשמר 30 יום', 'שרת הקישורים של סימן (Cloudflare)'],
+  ['שמירה ל-Google Drive (רק כשבוחרים בה)', 'הקובץ', 'Google Drive שלך']]; // 6.10.9
 function privacyDialog() {
   const dlg = h(`<dialog class="sig pro-dlg pro-priv" aria-labelledby="proPrT"><div class="sig-in">
     <h2 id="proPrT">מה יוצא מהמכשיר?</h2>

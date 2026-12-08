@@ -19,7 +19,8 @@
   function tick() {
     queued = false;
     var home = document.querySelector('.v7-home');
-    if (!home) return;
+    // 6.10.9: כשמסך הפתיחה מוסתר (מסמך פתוח) אין מה לבדוק
+    if (!home || home.offsetParent === null) return;
     home.querySelectorAll('.v7-bento .v7-t:not(.v7-open)').forEach(function (t) {
       var b = t.querySelector('b');
       // the small tiles carry only a name; their description lives in aria-label ("name. description"): show it too, so every tool has words to mark
@@ -30,6 +31,6 @@
       t.querySelectorAll('b, small').forEach(wrap);
     });
   }
-  new MutationObserver(function () { if (!queued) { queued = true; requestAnimationFrame(tick); } }).observe(document.body, { childList: true, subtree: true, characterData: true });
+  new MutationObserver(function () { if (!queued) { queued = true; requestAnimationFrame(tick); } }).observe(document.body, { childList: true, subtree: true });
   tick();
 })();

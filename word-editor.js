@@ -2771,7 +2771,7 @@ function aiHF(k,a){
 const MARG={normal:{top:1440,bottom:1440,left:1440,right:1440},narrow:{top:720,bottom:720,left:720,right:720},wide:{top:1440,bottom:1440,left:2880,right:2880},moderate:{top:1440,bottom:1440,left:1080,right:1080}};
 function aiApply(actions){
   if(!E)throw new Error('העורך סגור');if(E.hf)exitHF(true);if(E.snapT)snap();
-  const mark={hi:E.hi,page:{...E.page},pageDirty:E.pageDirty,hf:{header:hfBox('header').innerHTML,footer:hfBox('footer').innerHTML}};
+  const mark={hi:E.hi,h:E.hist[E.hi],/* 6.10.9: המצב שלפני העוזר עצמו */page:{...E.page},pageDirty:E.pageDirty,hf:{header:hfBox('header').innerHTML,footer:hfBox('footer').innerHTML}};
   const done=[],skipped=[];
   for(const a of (Array.isArray(actions)?actions:[]).slice(0,80)){
     if(!a||typeof a!=='object')continue;const op=String(a.op||a.action||'').toLowerCase();
@@ -2810,7 +2810,10 @@ function aiApply(actions){
 }
 function aiRevert(mark){
   if(!E||!mark)return false;if(E.hf)exitHF(true);if(E.snapT)snap();
-  while(E.hi>mark.hi&&E.hi>0){E.hi--;}restoreSnap(E.hist[E.hi]);
+  // 6.10.9: המצב שלפני העוזר נמצא לפי עצמו; אם נזרק מההיסטוריה (תקרה של 80 צעדים) אומרים זאת ולא מחזירים מצב אחר
+  const i=mark.h?E.hist.indexOf(mark.h):-1;
+  if(i<0){setTimeout(()=>E&&E.opts.toast('אי אפשר לבטל את השינוי הזה: הוא כבר לא בהיסטוריית הביטול (היו אחריו הרבה שינויים). אפשר לסגור בלי לשמור'),0);return false;}
+  E.hi=i;restoreSnap(E.hist[E.hi]);
   E.page=mark.page;E.pageDirty=mark.pageDirty;applyPage();
   hfBox('header').innerHTML=mark.hf.header;hfBox('footer').innerHTML=mark.hf.footer;
   after();return true;

@@ -255,6 +255,13 @@ function mapRefs(f,fn){
     return(sh?sh+'!':'')+w(out[0])+(out[1]?':'+w(out[1]):'');
   })).join('');
 }
+// 6.10.9: גיליון ששמו שונה: כל הפניה אליו בנוסחה (גם A:A ו-1:1), מחוץ למחרוזות, בלי תלות באותיות גדולות כמו ב-Excel
+const sheetRef=n=>/^[A-Za-z_][A-Za-z0-9_.]*$/.test(n)&&!/^([A-Za-z]{1,3}\d+|[RC]\d*|R\d+C\d+|TRUE|FALSE)$/i.test(n)?n:`'${n.replace(/'/g,"''")}'`;
+function renameRefs(f,from,to){
+  const lo=from.toLowerCase(),nw=sheetRef(to)+'!';
+  return String(f).split(/("(?:[^"]|"")*")/).map((part,i)=>i%2?part:part.replace(/(?<![A-Za-z0-9_.֐-׿$'\]])('(?:[^']|'')+'|[A-Za-z_֐-׿][A-Za-z0-9_.֐-׿]*)!/g,
+    (m,sh)=>sh.replace(/^'|'$/g,'').replace(/''/g,"'").toLowerCase()===lo?nw:m)).join('');
+}
 function moveFormula(f,dr,dc){
   return mapRefs(f,(a,b)=>{const mv=x=>({...x,r:x.ar?x.r:x.r+dr,c:x.ac?x.c:x.c+dc});const A=mv(a),B=b&&mv(b);
     if(A.r<0||A.c<0||(B&&(B.r<0||B.c<0)))return null;return[A,B];});
@@ -552,7 +559,7 @@ function makeCalc(X){
   // a formula outside any cell (conditional formats, validation), moved by dr/dc from where it was written
   function evalF(f,si,dr,dc){
     const k=f+'|'+(dr||0)+'|'+(dc||0);let ast=fcache.get(k);
-    if(ast===undefined){try{ast=parseFormula(dr||dc?moveFormula(f,dr||0,dc||0):f);}catch(_){ast=null;}fcache.set(k,ast);}
+    if(ast===undefined){try{ast=parseFormula(dr||dc?moveFormula(f,dr||0,dc||0):f);}catch(_){ast=null;}if(fcache.size>5000)fcache.clear();/* 6.10.9: תקרה, כדי שהזיכרון לא יגדל בגלילה */fcache.set(k,ast);}
     if(!ast)return ERR('#NAME?');
     try{const v=ev(ast,si);return v&&v.rng?v.rng:v;}catch(e){if(isErr(e))return e;return ERR('#VALUE!');}
   }
@@ -1020,11 +1027,17 @@ const cloneSnap=snap=>snap.map(s=>({...s,cells:new Map([...s.cells].map(([k,v])=
 // 6.10.7: בשינוי של כל החוברת (הוספה ומחיקה של שורות ועמודות) נשמרים גם קובצי החוברת (טבלאות, תרשימים),
 // השמות המוגדרים ומודלי התרשימים, כדי ש"ביטול" יחזיר גם אותם ולא רק את התאים
 const extSnap=()=>({files:new Map(X.st.files),wb:ser(X.st.wbDoc),cm:X.st.sheets.map(s=>(s.charts||[]).map(c=>c.model?JSON.stringify(c.model):null))});
+// 6.10.9: שינוי בקובצי החוברת מחוץ להיסטוריה (גיליון חדש) מבטל את העותקים, כדי ש"ביטול" לא ימחק אותו
+const dropExt=()=>{for(const h of X.hist){h.ext=null;h.extAfter=null;}};
 function extRestore(e){const f=X.st.files;f.clear();for(const [k,v] of e.files)f.set(k,v);X.st.wbDoc=parseXml(e.wb);X.wbDirty=true;
-  X.st.sheets.forEach((s,i)=>(s.charts||[]).forEach((c,j)=>{const m=e.cm[i]&&e.cm[i][j];if(m)c.model=JSON.parse(m);}));}
+  X.st.sheets.forEach((s,i)=>(s.charts||[]).forEach((c,j)=>{const m=e.cm[i]&&e.cm[i][j];if(m)c.model=JSON.parse(m);}));
+  // 6.10.9: הגיליונות מקושרים לרשומות שלהם בחוברת שנטענה מחדש, עם השם והמצב שבה (אחרת שינוי שם או הסתרה אחרי "ביטול" הלכו לאיבוד)
+  const els=kids(kid(X.st.wbDoc.documentElement,'sheets'),'sheet');
+  for(const s of X.st.sheets){const id=s.el&&s.el.getAttributeNS(NS.r,'id');const el=id&&els.find(x=>x.getAttributeNS(NS.r,'id')===id);
+    if(el){s.el=el;s.name=el.getAttribute('name')||s.name;s.hidden=/hidden/i.test(el.getAttribute('state')||'');}}}
 function change(fn,all){
   const before=snapSheets(all),ext=all?extSnap():null;fn();X.cfVer=(X.cfVer||0)+1;X.dvVer=(X.dvVer||0)+1;X.st.st.dxfs=null;
-  X.hist.splice(X.hi+1);X.hist.push({si:X.si,all:!!all,before,ext,size:snapCells(before)});
+  X.hist.splice(X.hi+1);X.hist.push({si:X.si,all:!!all,before,ext,size:snapCells(before),n:X.hseq=(X.hseq||0)+1});/* 6.10.9: מספר רץ לכל צעד, ל"ביטול" של העוזר */
   let tot=X.hist.reduce((n,h)=>n+h.size*(h.after?2:1),0);
   while(X.hist.length>1&&(X.hist.length>60||tot>HIST_CELLS)){const h=X.hist.shift();tot-=h.size*(h.after?2:1);}
   X.hi=X.hist.length-1;
@@ -1240,7 +1253,7 @@ function sortSel(desc,auto){
     let guard=0;
     while(s.r1<s.r2&&guard++<8&&(mergedRow(s.r1)||filled(s.r1)<wide))s.r1++;
     guard=0;while(s.r2>s.r1&&guard++<8&&(mergedRow(s.r2)||filled(s.r2)<=1))s.r2--;}
-  if(s.r2<=s.r1)return hint('סמנו כמה שורות למיון');
+  if(s.r2<=s.r1){hint('סמנו כמה שורות למיון');return false;}
   if(sh.merges.some(m=>m.r2>=s.r1&&m.r1<=s.r2&&m.c2>=s.c1&&m.c1<=s.c2)){
     // a selection that swallowed a merged title: offer to sort the table under it instead of just refusing
     const g=region();let t={...g};
@@ -1249,13 +1262,13 @@ function sortSel(desc,auto){
     while(t.r1<t.r2&&gd++<8&&(sh.merges.some(m=>t.r1>=m.r1&&t.r1<=m.r2&&m.c2>=t.c1&&m.c1<=t.c2)||f2(t.r1)<wd))t.r1++;
     const clean=!sh.merges.some(m=>m.r2>=t.r1&&m.r1<=t.r2&&m.c2>=t.c1&&m.c1<=t.c2);
     if(clean&&t.r2>t.r1&&X.act.c>=t.c1&&X.act.c<=t.c2){X.sel={r1:X.act.r<t.r1?t.r1:X.act.r,c1:X.act.c,r2:X.act.r<t.r1?t.r1:X.act.r,c2:X.act.c};X.act={r:X.sel.r1,c:X.act.c};return sortSel(desc,true);}
-    return hint('אי אפשר למיין תאים ממוזגים. סמנו את שורות הנתונים בלבד, או לחצו על תא אחד בטבלה ואז על המיון');}
+    hint('אי אפשר למיין תאים ממוזגים. סמנו את שורות הנתונים בלבד, או לחצו על תא אחד בטבלה ואז על המיון');return false;}
   if(X.act.c<s.c1||X.act.c>s.c2)X.act={...X.act,c:s.c1};
   // a header row: all text, while the row under it has a number somewhere (or is typed differently)
   const types=r=>{const t=[];for(let c=s.c1;c<=s.c2;c++){const x=cellAt(sh,r,c);if(x&&x.v!==null&&x.v!=='')t.push(typeof x.v);}return t;};
   const t0=types(s.r1),t1=types(s.r1+1);
   if(t0.length&&t0.every(t=>t==='string')&&t1.length&&(t1.some(t=>t==='number')||t1.join()!==t0.join()))s.r1++;
-  if(s.r2<=s.r1)return hint('סמנו כמה שורות למיון');
+  if(s.r2<=s.r1){hint('סמנו כמה שורות למיון');return false;}
   const by=X.act.c;
   change(()=>{
     // the sort key is read BEFORE the row's cells are removed from the sheet (reading it after left every key empty,
@@ -1268,6 +1281,7 @@ function sortSel(desc,auto){
     rows.forEach((row,i)=>{for(const c of row.cells){const dr=s.r1+i-c.r;c.r=s.r1+i;c.mod=true;delete c.ast;if(c.f&&dr)c.f=moveFormula(c.f,dr,0);sh.cells.set(key(c.r,c.c),c);}});
   });
   select(s.r1,by);X.anchor={r:s.r1,c:by};select(s.r2,s.c2,true);X.act={r:s.r1,c:by};paintSel();hint(`מוינו ${s.r2-s.r1+1} שורות לפי עמודה ${colName(by)}${desc?' (מהגדול לקטן)':''}`);
+  return true;// 6.10.9: האם מוין משהו (העוזר מדווח לפי זה)
 }
 function autoSum(){
   const sh=cur(),{r,c}=X.act;const num=(rr,cc)=>{const x=cellAt(sh,rr,cc);return x&&(typeof x.v==='number'||x.f)&&!(x.f&&/^SUM\(/i.test(x.f)&&false);};
@@ -1475,6 +1489,8 @@ function buildTabs(){
 }
 function switchSheet(i){commitEdit();X.si=i;X.chartSel=null;X.more=[];X.sel={r1:0,c1:0,r2:0,c2:0};X.act={r:0,c:0};q('xeWrap').scrollTop=0;q('xeWrap').scrollLeft=0;buildTabs();render();q('xeWrap').focus({preventScroll:true});}
 function addSheet(){
+  // 6.10.9: גיליון חדש משנה את קובצי החוברת מחוץ להיסטוריה: העותקים הישנים לא יחזרו עליו, ו"בצע שוב" שאחריו נמחק
+  dropExt();X.hist.splice(X.hi+1);
   const st=X.st;let n=st.sheets.length+1;const base=st.heb?'גיליון':'Sheet';while(st.sheets.some(s=>s.name===base+n))n++;
   let k=1;while(st.files.has(`xl/worksheets/sheet${k}.xml`))k++;const path=`xl/worksheets/sheet${k}.xml`;
   put(st.files,path,XML_HEAD+`<worksheet xmlns="${S}" xmlns:r="${NS.r}"><sheetViews><sheetView ${st.heb?'rightToLeft="1" ':''}workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>`);
@@ -2653,7 +2669,7 @@ function chartDialog(idx){
   let g=null,o=null;
   if(!old){g=X.more&&X.more.length?gFromAreas([...X.more,X.sel]):region();if(!g.cols&&!g.rows&&g.r1===g.r2&&g.c1===g.c2){hint('מסמנים קודם את הנתונים לתרשים (עם הכותרות), ואז לוחצים על "תרשים"');return;}o=chartGuess(g);}
   const om=old&&old.model;
-  let type=om?(om.type==='bar'?(om.dir==='bar'?'bar':'col'):om.type==='scatter'?'line':om.type):(X.chartType||'col');
+  let type=om?(om.type==='bar'?(om.dir==='bar'?'bar':'col'):om.type==='scatter'?'line':om.type):(X.chartType||'col');const type0=type;
   const firstName=()=>{const r=g?chartSeries(g,o).series:[];return r.length===1?r[0].name:'';};
   const st={legend:om?om.legend||'':null,keep:null};
   dialog(`<h3>${old?'עריכת התרשים':'הוספת תרשים'}</h3>
@@ -2714,7 +2730,14 @@ function chartDialog(idx){
   function apply(){
     const m=lastM;if(!m||!m.series.length){hint('אין בטווח הזה מספרים לתרשים');return;}
     X.chartType=type;
-    if(old){old.model=m;old.changed=true;X.chartSel=idx;}
+    if(old){
+      // 6.10.9: רק כותרת / מקרא / ערכים השתנו: מתקנים אותם בקובץ המקורי במקום לכתוב את כל התרשים מחדש
+      if(!g&&type===type0&&st.keep.every(Boolean)){const p={};
+        if((m.title||null)!==(om.title||null))p.title=m.title||null;if((m.legend||null)!==(om.legend||null))p.legend=m.legend||null;if(!!m.labels!==!!om.labels)p.labels=!!m.labels;
+        old.patch={...(old.patch||{}),...p};old.model={...om,title:m.title,legend:m.legend,labels:m.labels,series:om.series.map(s=>({...s,labels:m.labels}))};}
+      else if(om.groups>1||om.axes>1||om.type==='scatter'){hint('בתרשים הזה (משולב, עם ציר משני או פיזור) אפשר לשנות כאן רק את הכותרת, המקרא והערכים על התרשים. שינויים אחרים עושים ב-Excel');return;}
+      else{old.patch=null;old.model=m;}
+      old.changed=true;X.chartSel=idx;}
     else{
       // next to the data, like Excel: a column after the table, about 480 × 288 pixels
       // after the last filled column of these rows, and below any chart that is already there
@@ -2764,6 +2787,7 @@ function flushCharts(){
         const el=anchorEl(c,rid,++maxId);root.appendChild(el);Object.assign(c,{el,part,rid,isNew:false,changed:false,moved:false});
         continue;
       }
+      if(c.changed&&c.patch){const s0=txt(files,c.part),nx=s0&&XC.patchXml(s0,c.patch);if(nx)put(files,c.part,nx);c.patch=null;c.changed=false;}// 6.10.9: רק התיקון
       if(c.changed){
         put(files,c.part,XC.chartXml(c.model,chartCells,{acc:chAcc()}));
         // the new chart text has no pictures or shapes of its own: only Excel's style and colour files stay linked
@@ -2918,10 +2942,31 @@ function aiAutoFit(c){const sh=cur();const cv=document.createElement('canvas').g
   for(const cell of sh.cells.values()){if(cell.c!==c)continue;const d=descOf(X.st.st,cell.s);const t=display(X.si,cell,cell.r,cell.c).t;if(!t)continue;
     cv.font=`${d.font.i?'italic ':''}${d.font.b?'700 ':''}${d.font.sz*4/3}px "${d.font.name}",Arial`;w=Math.max(w,Math.min(900,cv.measureText(t).width+14));}
   const ci=sh.cols.get(c)||{};sh.cols.set(c,{...ci,w:Math.max(1,(w-5)/7),custom:'1',hidden:false});}
-function aiSheet(name){if(!name)return true;const i=X.st.sheets.findIndex(s=>s.name===String(name));if(i<0)return false;if(i!==X.si){X.si=i;X.sel={r1:0,c1:0,r2:0,c2:0};X.act={r:0,c:0};buildTabs();}return true;}
+// 6.10.9: שם גיליון חוקי (בלי תווים אסורים, תווי בקרה וגרש בקצוות), עד 31 תווים
+const sheetNameOk=n=>n==null?'':String(n).replace(/[\\\/?*\[\]:\u0000-\u001F]/g,'').replace(/^'+|'+$/g,'').trim().slice(0,31);
+function renameSheet(sh,nm){
+  const old=sh.name,R=f=>renameRefs(f,old,nm),files=X.st.files;
+  sh.name=nm;sh.el.setAttribute('name',nm);X.wbDirty=true;X.formulaTouched=true;sh.dirty=true;
+  for(const s2 of X.st.sheets){
+    for(const c of s2.cells.values())if(c.f){const nf=R(c.f);if(nf!==c.f){c.f=nf;delete c.ast;c.mod=true;s2.dirty=true;}}
+    const root=s2.root;
+    if(root){const fe=[...root.getElementsByTagNameNS(S,'formula'),...root.getElementsByTagNameNS(S,'formula1'),...root.getElementsByTagNameNS(S,'formula2')];
+      for(const x of root.getElementsByTagNameNS(S,'extLst'))fe.push(...x.getElementsByTagNameNS('*','f'));
+      for(const e of fe){const nf=R(e.textContent);if(nf!==e.textContent){e.textContent=nf;s2.dirty=true;}}
+      for(const e of root.getElementsByTagNameNS(S,'hyperlink')){const l=e.getAttribute('location');if(l&&R(l)!==l){e.setAttribute('location',R(l));s2.dirty=true;}}}
+    for(const c of s2.charts||[])for(const sr of (c.model&&c.model.series)||[]){if(sr.nameRef)sr.nameRef=R(sr.nameRef);for(const d of [sr.cat,sr.val])if(d&&d.f)d.f=R(d.f);}
+  }
+  for(const dn of X.st.wbDoc.getElementsByTagNameNS(S,'definedName'))dn.textContent=R(dn.textContent);
+  for(const p of [...files.keys()]){const ch=/^xl\/charts\/[^/]+\.xml$/.test(p)&&!/\/(style|colors)\d*\.xml$/.test(p),pv=/^xl\/pivotCache\/pivotCacheDefinition[^/]*\.xml$/.test(p);if(!ch&&!pv)continue;
+    const s0=txt(files,p);if(!s0||!s0.includes(ch?'f>':'worksheetSource'))continue;let d;try{d=parseXml(s0);}catch(e){continue;}let chg=false;
+    if(ch){for(const e of d.getElementsByTagNameNS('*','f')){const nf=R(e.textContent);if(nf!==e.textContent){e.textContent=nf;chg=true;}}}
+    else for(const e of d.getElementsByTagNameNS('*','worksheetSource'))if((e.getAttribute('sheet')||'').toLowerCase()===old.toLowerCase()){e.setAttribute('sheet',nm);chg=true;}
+    if(chg)put(files,p,ser(d));}
+}
+function aiSheet(name){if(!name)return true;const i=X.st.sheets.findIndex(s=>s.name.toLowerCase()===String(name).toLowerCase());if(i<0)return false;if(i!==X.si){X.si=i;X.sel={r1:0,c1:0,r2:0,c2:0};X.act={r:0,c:0};buildTabs();}return true;}
 function aiApply(actions){
   if(!X)throw new Error('העורך סגור');commitEdit();
-  const mark={hi:X.hi,si:X.si,sheets:X.st.sheets.length};const done=[],skipped=[];
+  const mark={hi:X.hi,si:X.si,sheets:X.st.sheets.length,n0:X.hseq||0};const done=[],skipped=[];
   const one=fn=>change(fn,true);
   for(const a of (Array.isArray(actions)?actions:[]).slice(0,120)){
     if(!a||typeof a!=='object')continue;const op=String(a.op||a.action||'').toLowerCase();
@@ -2975,27 +3020,41 @@ function aiApply(actions){
       else if(op==='sort'){const g=aiRange(a.range||'used');if(!g){skipped.push(op);continue;}
         const by=a.by!==undefined?(/^\d+$/.test(String(a.by))?g.c1+(+a.by)-1:aiCol(a.by)):g.c1;
         const whole=!a.range||/^(used|all|selection)$/i.test(String(a.range));
-        if(whole){X.act={r:g.r1,c:Math.max(g.c1,Math.min(g.c2,by))};X.sel={r1:X.act.r,c1:X.act.c,r2:X.act.r,c2:X.act.c};sortSel(!!a.desc||a.order==='desc',true);}
+        let ok;
+        if(whole){const c=Math.max(g.c1,Math.min(g.c2,by)),sh=cur();
+          // 6.10.9: מתחילים מתא מלא בעמודת המיון שסביבו יש טבלה (כותרת ושורה ריקה מעל הטבלה עצרו את המיון, ובכל זאת נאמר "מיינתי")
+          const rs=[...sh.cells.values()].filter(x=>x.c===c&&x.r>=g.r1&&x.r<=g.r2&&(x.v!==null&&x.v!==''||x.f)).map(x=>x.r).sort((p,q)=>p-q);
+          let r0=rs.length?rs[0]:g.r1;
+          for(const r of rs.slice(0,60)){X.act={r,c};X.sel={r1:r,c1:c,r2:r,c2:c};const t=region();if(t.r2>r){r0=r;break;}}
+          X.act={r:r0,c};X.sel={r1:r0,c1:c,r2:r0,c2:c};ok=sortSel(!!a.desc||a.order==='desc',true);}
         else{let s={...g};if(a.header!==false&&s.r2>s.r1){const h=cellAt(cur(),s.r1,by);if(h&&typeof h.v==='string')s.r1++;}
-          X.sel=s;X.act={r:s.r1,c:Math.max(s.c1,Math.min(s.c2,by))};sortSel(!!a.desc||a.order==='desc',false);}
-        done.push(op);}
+          X.sel=s;X.act={r:s.r1,c:Math.max(s.c1,Math.min(s.c2,by))};ok=sortSel(!!a.desc||a.order==='desc',false);}
+        ok?done.push(op):skipped.push(op);}
       else if(op==='clear'){const g=aiRange(a.range);if(!g){skipped.push(op);continue;}const sh=cur();
         one(()=>{for(const cell of [...sh.cells.values()])if(cell.r>=g.r1&&cell.r<=g.r2&&cell.c>=g.c1&&cell.c<=g.c2){if(a.formats){cell.s=0;}if(a.values!==false){cell.v=null;cell.f=null;cell.t='n';delete cell.ast;}cell.mod=true;}X.st.st.css=null;});done.push(op);}
       else if(op==='direction'||op==='rtl'){const sh=cur();sh.rtl=a.rtl!==undefined?!!a.rtl:a.dir!=='ltr';sh.viewDirty=true;touch();done.push(op);}
-      else if(op==='addsheet'||op==='newsheet'){const back=X.si;addSheet();const sh=cur();if(a.name&&!X.st.sheets.some(s=>s!==sh&&s.name===a.name)){sh.name=String(a.name).replace(/[\\\/?*\[\]:\u0000-\u001F]/g,'').slice(0,31)||sh.name;/* 6.10.7: בלי תווים אסורים ותווי בקרה */sh.el.setAttribute('name',sh.name);X.wbDirty=true;}X.si=back;X.sel={r1:0,c1:0,r2:0,c2:0};X.act={r:0,c:0};buildTabs();done.push(op);}
-      else if(op==='renamesheet'){const sh=a.from?X.st.sheets.find(s=>s.name===a.from):cur();const nm=String(a.name||'').replace(/[\\\/?*\[\]:\u0000-\u001F]/g,'').slice(0,31);/* 6.10.7: גם תווי בקרה */
-        if(!sh||!nm||X.st.sheets.some(s=>s!==sh&&s.name===nm)){skipped.push(op);continue;}sh.name=nm;sh.el.setAttribute('name',nm);X.wbDirty=true;sh.dirty=true;X.dirty=true;buildTabs();done.push(op);}
+      else if(op==='addsheet'||op==='newsheet'){const back=X.si;addSheet();const sh=cur();const nm=sheetNameOk(a.name);/* 6.10.9: שם כפול נבדק בלי תלות באותיות גדולות, כמו ב-Excel */
+        if(nm&&!X.st.sheets.some(s=>s!==sh&&s.name.toLowerCase()===nm.toLowerCase())){sh.name=nm;sh.el.setAttribute('name',sh.name);X.wbDirty=true;}X.si=back;X.sel={r1:0,c1:0,r2:0,c2:0};X.act={r:0,c:0};buildTabs();done.push(op);}
+      else if(op==='renamesheet'){const lc=x=>String(x).toLowerCase();const sh=a.from?X.st.sheets.find(s=>lc(s.name)===lc(a.from)):cur();const nm=sheetNameOk(a.name);
+        if(!sh||!nm||X.st.sheets.some(s=>s!==sh&&lc(s.name)===lc(nm))){skipped.push(op);continue;}
+        // 6.10.9: גם הנוסחאות, השמות המוגדרים והתרשימים שמפנים לגיליון מקבלים את השם החדש (אחרת #REF!), בתוך ההיסטוריה כדי שהביטול יחזיר הכול
+        if(sh.name!==nm)one(()=>renameSheet(sh,nm));buildTabs();done.push(op);}
       else if(op==='select'||op==='goto'){const g=aiRange(a.range);if(g){X.sel=g;X.act={r:g.r1,c:g.c1};done.push(op);}}
       else skipped.push(op||'?');
     }catch(e){console.warn('assistant action',a,e);skipped.push(op);}
   }
   if(X.si!==mark.si&&X.st.sheets[mark.si]){X.si=mark.si;X.sel={r1:0,c1:0,r2:0,c2:0};X.act={r:0,c:0};}
   X.calc.reset();buildTabs();markDirty();render();paintSel();
+  mark.n1=X.hseq||0;// 6.10.9: עד איזה צעד בהיסטוריה הגיע העוזר
   return {done:done.length,skipped:skipped.length,mark};
 }
 function aiRevert(mark){
   if(!X||!mark)return false;commitEdit();
-  while(X.hi>mark.hi)undo();
+  // 6.10.9: הצעד הראשון של העוזר נמצא לפי המספר שלו, לא לפי מקום ברשימה (כשההיסטוריה מלאה הצעדים הישנים נזרקים והמקומות זזים)
+  if(mark.n0!==undefined&&mark.n1>mark.n0){const i=X.hist.findIndex(h=>h.n===mark.n0+1);
+    if(i<0){setTimeout(()=>hint('אי אפשר לבטל את השינוי הזה: הוא כבר לא בהיסטוריית הביטול (היו אחריו הרבה שינויים). אפשר לסגור בלי לשמור'),0);return false;}
+    while(X.hi>=i)undo();}
+  else if(mark.n0===undefined)while(X.hi>mark.hi)undo();
   // sheets the assistant added are taken out again
   for(let i=mark.sheets;i<X.st.sheets.length;i++){const sh=X.st.sheets[i];if(!sh.hidden){sh.hidden=true;sh.el.setAttribute('state','hidden');X.wbDirty=true;X.dirty=true;}}
   X.si=Math.min(mark.si,X.st.sheets.length-1);buildTabs();render();paintSel();return true;

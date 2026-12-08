@@ -54,7 +54,10 @@
 /* stronger than the app's color layer (siman-v7.css) and than the colors it sets on <html> */
 html.a11y-contrast.a11y-contrast:root:not(#_):not(#__){--navy:#000;--navy-2:#000;--ink:#000;--muted:#1d1d1d;--line:#000;--bar:#fff;--desk:#fff;--chrome-text:#fff;--chrome-mute:#fff;--blue:#0033B3;--danger:#B00020;
   --v7-bg:#fff!important;--v7-surface:#fff!important;--v7-ink:#000!important;--v7-muted:#1d1d1d!important;--v7-line:#000!important;--v7-accent:#0033B3!important;--v7-on:#fff!important;
-  --v7-soft:#E6ECFF!important;--v7-dash:#000!important;--v7-deep:#000!important;--v7-deep2:#000!important;--v7-tile2:#000!important;--v7-art:#0033B3!important;color-scheme:light!important}
+  --v7-soft:#E6ECFF!important;--v7-dash:#000!important;--v7-deep:#000!important;--v7-deep2:#000!important;--v7-tile2:#000!important;--v7-art:#0033B3!important;color-scheme:light!important;
+  /* 6.10.9: גם צבעי מראה הדיו (siman-ink.css / siman-nb.css) */
+  --ink-ro:#0033B3!important;--ink-in:#0033B3!important;--ink-te:#000!important;--ink-sa:#000!important;--ink-pl:#0033B3!important;--ink-wash:none!important;--nb-sun:#fff!important}
+html.a11y-contrast:not(#_):not(#__) .ink-m{--ink-hl:#FFE600!important}
 html.a11y-contrast body :is(button,input,select,textarea,.btn,.icon-btn):not(.a11y-t):not(.a11y-fab){border:2px solid currentColor!important}
 html.a11y-gray{filter:grayscale(1)}
 html.a11y-links a:not(.a11y-panel a){text-decoration:underline!important;text-underline-offset:3px;outline:2px dashed currentColor;outline-offset:2px}
@@ -122,6 +125,12 @@ html.a11y-focus *:focus{outline:4px solid #FFB000!important;outline-offset:2px!i
     });
     mo.observe(document.body, { childList: true, subtree: true });
   }
+  // 6.10.9: הגדלה נכתבת בפיקסלים קבועים, ולכן אחרי סיבוב או שינוי גודל מודדים מחדש (clamp/vw ו-media מתעדכנים)
+  let rsT = 0, rsW = innerWidth; // רק רוחב: מקלדת שנפתחת בטלפון משנה רק את הגובה
+  const reSize = () => { clearTimeout(rsT); rsT = setTimeout(() => {
+    if (innerWidth === rsW) return; rsW = innerWidth;
+    if (factor() !== 1) applySize(); }, 300); };
+  addEventListener('resize', reSize); addEventListener('orientationchange', reSize);
 
   // ---------- apply everything ----------
   const MODES = ['contrast', 'gray', 'links', 'font', 'spacing', 'motion', 'cursor', 'focus'];

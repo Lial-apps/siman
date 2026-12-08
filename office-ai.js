@@ -408,13 +408,18 @@ const cleanReply = t => String(t || '').replace(/\s*\[(?:עמ['׳]?|עמוד|ע�
 function localPlan(k, question, ctx) {
   if (k !== 'xlsx') return null;
   const q = String(question || '');
-  if (!/מיי?ן|מיון|סדר|לסדר|תסדר|sort|order/i.test(q)) return null;
-  if (/גופן|עיצוב|רוחב|סכום|נוסח|מחק|הוסף|format|width|sum|delete|insert/i.test(q)) return null;
+  // 6.10.9: רק בקשת מיון מפורשת ("מיין", "מיון", "סדר … לפי", sort). "בסדר", "מסדרת", "border", "order", "תסדר … למרכז" הולכים לעוזר
+  const H = '֐-׿';
+  const sortWord = new RegExp(`(?:^|[^${H}])(?:[ולשת]|ש?ת)?(?:מיי?ן|ממיי?ן|מיינ|מיון)|\\bsort(?:ed|ing)?\\b|\\border\\s+by\\b`, 'i').test(q)
+    || new RegExp(`(?:^|[^${H}])(?:[ולת]|ש?ת)?סד(?:ר|רי|רו)(?![${H}])[^\\n]*?(?:^|[^${H}])לפי(?![${H}])`).test(q);
+  if (!sortWord) return null;
+  if (/גופן|עיצוב|רוחב|סכום|נוסח|מחק|הוסף|עמודות|format|width|sum|delete|insert|columns|border/i.test(q)) return null;
   const desc = /יורד|מהגדול|הגדול לקטן|descending|desc\b|z-a|ת-א/i.test(q) && !/מהקטן|עולה|ascending/i.test(q);
   // the column: a letter ("עמודה B"), or the text of a header cell quoted in the request
   let by = null;
-  const m = /עמודה\s+([A-Z]{1,2})\b|\bcolumn\s+([A-Z]{1,2})\b|\b([A-Z]{1,2})\s*(?:column|עמודה)/i.exec(q);
-  if (m) by = (m[1] || m[2] || m[3]).toUpperCase();
+  // 6.10.9: האות של העמודה בלבד ("by column" כבר לא נקרא כעמודה BY)
+  const m = /עמודה\s+([A-Za-z]{1,2})(?![A-Za-z])/.exec(q) || /\b[Cc]olumn\s+([A-Z]{1,2})\b/.exec(q) || /\b([A-Z]{1,2})\s*(?:[Cc]olumn|עמודה)/.exec(q);
+  if (m) by = m[1].toUpperCase();
   if (!by) {
     const cells = [];
     for (const line of String(ctx.text || '').split('\n')) for (const part of line.replace(/^\s*שורה\s*\d+:\s*/, '').split(' | ')) { const mm = /^([A-Z]{1,3})\d+=([\s\S]*)$/.exec(part.trim()); if (mm) cells.push({ col: mm[1], t: mm[2].replace(/\{[^}]*\}$/, '').trim() }); }
@@ -448,7 +453,9 @@ function applyPlan(p) {
   if (!liveKind() || liveKind() !== k) throw new Error('הקובץ נסגר לפני שהעוזר סיים');
   let res = { done: 0, skipped: 0, mark: null };
   if (p.actions.length) res = apiOf(k).assist.apply(p.actions);
-  return { kind: k, reply: p.reply, done: res.done, skipped: res.skipped, mark: res.mark, asked: p.actions.length };
+  // 6.10.9: מיון מקומי שלא מצא טבלה לא מדווח "מיינתי"
+  const reply = p.local && !res.done ? 'לא מצאתי טבלה למיין בעמודה הזו, ולא שיניתי דבר. לחצו על תא בטבלה ואז על כפתור המיון, או נסחו את הבקשה אחרת' : p.reply;
+  return { kind: k, reply, done: res.done, skipped: res.skipped, mark: res.mark, asked: p.actions.length };
 }
 async function run(question, opts = {}) {
   const k = liveKind(), root = k && document.getElementById(ED[k].id);

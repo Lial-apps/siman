@@ -1104,8 +1104,11 @@ const CAM = {
         if (r.peak > 0.08 && Math.abs(r.dx) < N * 0.12 && Math.abs(r.dy) < N * 0.12) { x += r.dx * M.tw / N; y += r.dy * M.th / N; }
       }
     }
-    M.tiles.push({ c: f.c, t: f.t, x, y });
+    const tile = { c: f.c, t: f.t, x, y };
+    M.tiles.push(tile);
     M.map.getContext('2d').drawImage(f.c, mx(x), my(y), N, N);
+    // 6.10.9: החלק נשמר כ-JPEG והקנבס הגדול משתחרר (80 קנבסים מלאים מפילים את הדף באייפון)
+    toBlob(f.c, 0.92).then(b => { if (tile.c && M.tiles.includes(tile)) { tile.b = b; free(tile.c); tile.c = null; } }).catch(() => {});
     return [x, y];
   },
   // מפה קטנה בפינה: מה כבר נסרק, ואיפה המצלמה עכשיו
@@ -1134,13 +1137,15 @@ const CAM = {
     try {
       const x0 = Math.min(...M.tiles.map(t => t.x)), y0 = Math.min(...M.tiles.map(t => t.y));
       const W = Math.max(...M.tiles.map(t => t.x)) + M.tw - x0, H = Math.max(...M.tiles.map(t => t.y)) + M.th - y0;
-      const k = Math.min(1, 9000 / Math.max(W, H)), out = canvasOf(W * k, H * k), ox = out.getContext('2d');
+      // 6.10.9: גם תקרת שטח (16 מגה-פיקסל), כי באייפון קנבס גדול מזה לא נוצר
+      const k = Math.min(1, 9000 / Math.max(W, H), Math.sqrt(16e6 / (W * H))), out = canvasOf(W * k, H * k), ox = out.getContext('2d');
       ox.fillStyle = '#fff'; ox.fillRect(0, 0, out.width, out.height); ox.imageSmoothingQuality = 'high';
       // כל חלק מצויר עם שוליים רכים, כדי שהחיבור בין החלקים לא ייראה
       const fe = Math.round(Math.min(M.tw, M.th) * 0.06 * k);
       for (const [i, t] of M.tiles.entries()) {
         const w = Math.round(M.tw * k), h = Math.round(M.th * k), tc = canvasOf(w, h), tx = tc.getContext('2d');
-        tx.drawImage(t.c, 0, 0, w, h);
+        if (t.c) tx.drawImage(t.c, 0, 0, w, h);
+        else { const bm = await decodeImg(t.b); tx.drawImage(bm, 0, 0, w, h); if (bm.close) bm.close(); }
         if (i && fe > 2) {
           tx.globalCompositeOperation = 'destination-in';
           const gx = tx.createLinearGradient(0, 0, w, 0); gx.addColorStop(0, 'rgba(0,0,0,0)'); gx.addColorStop(fe / w, '#000'); gx.addColorStop(1 - fe / w, '#000'); gx.addColorStop(1, 'rgba(0,0,0,0)');
@@ -1362,7 +1367,9 @@ const CAM = {
   },
   renderCrop(p, stg) {
     $r('[data-e=filters]').hidden = true;
-    const url = URL.createObjectURL(p.src);
+    // 6.10.9: הכתובת הקודמת משתחררת גם אם יצאו לפני שהתמונה נטענה
+    if (this.cropUrl) URL.revokeObjectURL(this.cropUrl);
+    const url = this.cropUrl = URL.createObjectURL(p.src);
     stg.innerHTML = `<div class="scn-crop"><img alt="התמונה המקורית" src="${url}" draggable="false"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="shade" fill-rule="evenodd"/><polygon class="edge"/></svg>
       ${['ימין למעלה', 'שמאל למעלה', 'שמאל למטה', 'ימין למטה'].map((l, k) => `<button type="button" class="scn-hd" data-k="${[1, 0, 3, 2][k]}" aria-label="פינה: ${l}. אפשר להזיז בחצים"></button>`).join('')}</div>
       <div style="position:absolute;bottom:8px;inset-inline:0;display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
@@ -1371,8 +1378,9 @@ const CAM = {
     // הכפתורים בתבנית אינם לפי סדר הפינות: מסדרים לפי data-k
     hs.sort((a, b) => a.dataset.k - b.dataset.k);
     let q = p.quad.map(x => [...x]);
+    im.onerror = () => { URL.revokeObjectURL(url); if (this.cropUrl === url) this.cropUrl = ''; };
     im.onload = () => {
-      URL.revokeObjectURL(url);
+      URL.revokeObjectURL(url); if (this.cropUrl === url) this.cropUrl = '';
       const box = stg.getBoundingClientRect(), r = im.naturalWidth / im.naturalHeight; let w = box.width - 24, hh = w / r; const maxH = box.height - 70;
       if (hh > maxH) { hh = maxH; w = hh * r; }
       wrap.style.width = w + 'px'; wrap.style.height = hh + 'px'; im.style.width = '100%'; im.style.height = '100%';

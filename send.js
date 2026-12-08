@@ -62,10 +62,19 @@ async function fieldPng(f,val,wPt,hPt){
     g.fillStyle='#111';g.textBaseline='middle';g.direction=/[\u0590-\u05FF]/.test(t)?'rtl':'ltr';g.textAlign=g.direction==='rtl'?'right':'left';g.fillText(t,g.direction==='rtl'?c.width-2:2,c.height/2);}
   return new Uint8Array(await (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer());
 }
+// 6.10.9: מחזיר רשימת דפים: כשהחותמים לא נכנסים בדף אחד ממשיכים בדף נוסף (קודם מהשביעי בערך נעלמו),
+// וטקסט ארוך (כותרת, סיבת סירוב) נשבר לכמה שורות במקום להיחתך
 function auditCanvas(meta){
-  const W=1190,H=1684,c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);
-  g.direction='rtl';g.textAlign='right';const R=W-90;let y=110;
-  const line=(t,sz,col,bold,dy)=>{g.font=`${bold?'700 ':''}${sz}px "Heebo","Arial",sans-serif`;g.fillStyle=col||'#16213A';g.direction='rtl';g.textAlign='right';g.fillText(t,R,y);y+=dy||sz*1.6;};
+  const W=1190,H=1684,R=W-90,MAXW=W-180,out=[];let c,g,y;
+  const foot=()=>{y=H-200;g.fillStyle='#D4DBE5';g.fillRect(90,y,W-180,2);y+=50;
+    line('המסמך נחתם באמצעות סימן, עורך PDF בעברית',20,'#5D6982',false,32);
+    line('כל חותם אישר שהוא מסכים לחתום על המסמך באופן אלקטרוני. הפרטים בעמוד זה נרשמו בזמן החתימה.',18,'#7A879E',false,30);};
+  const page=()=>{if(g)foot();c=document.createElement('canvas');c.width=W;c.height=H;g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,W,H);
+    g.direction='rtl';g.textAlign='right';y=110;out.push(c);};
+  const line=(t,sz,col,bold,dy)=>{g.font=`${bold?'700 ':''}${sz}px "Heebo","Arial",sans-serif`;g.fillStyle=col||'#16213A';g.direction='rtl';g.textAlign='right';
+    const rows=[];let cur='';for(const w of String(t).split(/\s+/)){const n=cur?cur+' '+w:w;if(cur&&g.measureText(n).width>MAXW){rows.push(cur);cur=w;}else cur=n;}rows.push(cur);
+    rows.forEach(r=>{g.fillText(r,R,y);y+=dy||sz*1.6;});};
+  page();
   // a Hebrew label and a value in left-to-right order (dates, addresses, codes), so numbers are not reversed
   const pair=(lbl,val,sz,col,dy)=>{g.font=`${sz}px "Heebo","Arial",sans-serif`;g.fillStyle=col||'#5D6982';g.direction='rtl';g.textAlign='right';g.fillText(lbl,R,y);
     const w=g.measureText(lbl).width;g.direction='ltr';g.textAlign='right';g.fillText(String(val),R-w-10,y);g.direction='rtl';y+=dy||sz*1.6;};
@@ -79,18 +88,17 @@ function auditCanvas(meta){
   g.font='18px monospace';g.fillStyle='#5D6982';g.direction='ltr';g.textAlign='right';g.fillText('SHA-256: '+meta.hash,R,y);y+=36;g.direction='rtl';g.textAlign='right';
   g.fillStyle='#D4DBE5';g.fillRect(90,y,W-180,2);y+=50;
   for(const s of meta.signers){
+    if(y>H-260-(s.reason?260:200)){page();line('תעודת חתימה (המשך)',30,'#16213A',true,48);line(meta.title,22,'#5D6982',false,40);y+=10;} // 6.10.9: דף המשך
     const st=s.status==='signed'?'✓ חתם/ה':s.status==='declined'?'✗ סירב/ה לחתום':'ממתין/ה לחתימה';
     line(`${s.name} — ${st}`,28,s.status==='signed'?'#1F8A4C':s.status==='declined'?'#C2362B':'#8F5B00',true,44);
     if(s.at)pair('מועד:',`${fmtDate(s.at)}${s.tz?` (${s.tz})`:''}`,20,null,32);
     if(s.ip)pair('כתובת רשת:',`${s.ip}${s.country?` (${s.country})`:''}`,20,null,32);
     if(s.ua)pair('מכשיר:',devName(s.ua).replace(' ב-',' / '),20,null,32);
     if(s.reason)line(`סיבה: ${s.reason}`,20,'#5D6982',false,32);
-    y+=18;if(y>H-260)break;
+    y+=18;
   }
-  y=H-200;g.fillStyle='#D4DBE5';g.fillRect(90,y,W-180,2);y+=50;
-  line('המסמך נחתם באמצעות סימן, עורך PDF בעברית',20,'#5D6982',false,32);
-  line('כל חותם אישר שהוא מסכים לחתום על המסמך באופן אלקטרוני. הפרטים בעמוד זה נרשמו בזמן החתימה.',18,'#7A879E',false,30);
-  return c;
+  foot();
+  return out;
 }
 function devName(ua){ua=String(ua||'');const os=/iPhone/.test(ua)?'iPhone':/iPad/.test(ua)?'iPad':/Android/.test(ua)?'Android':/Windows/.test(ua)?'Windows':/Mac OS/.test(ua)?'Mac':/Linux/.test(ua)?'Linux':'';
   const br=/Edg\//.test(ua)?'Edge':/SamsungBrowser/.test(ua)?'Samsung Internet':/Chrome\//.test(ua)?'Chrome':/Firefox\//.test(ua)?'Firefox':/Safari\//.test(ua)?'Safari':'';return [br,os].filter(Boolean).join(' ב-')||'לא ידוע';}
@@ -105,8 +113,8 @@ async function buildSigned(meta,pdfBytes){
       const side=rot===90||rot===270;const img=await doc.embedPng(await fieldPng(f,val,side?Hr:Wr,side?Wr:Hr));
       const o=rot===90?{x:maxX,y:minY,width:Hr,height:Wr,rotate:degrees(90)}:rot===180?{x:maxX,y:maxY,width:Wr,height:Hr,rotate:degrees(180)}:rot===270?{x:minX,y:maxY,width:Hr,height:Wr,rotate:degrees(270)}:{x:minX,y:minY,width:Wr,height:Hr};
       pg.drawImage(img,o);}}
-  const c=auditCanvas(meta);const png=await doc.embedPng(new Uint8Array(await (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer()));
-  const p=doc.addPage([595.28,841.89]);p.drawImage(png,{x:0,y:0,width:595.28,height:841.89});
+  for(const c of auditCanvas(meta)){const png=await doc.embedPng(new Uint8Array(await (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer())); // 6.10.9: כמה דפי תעודה
+    const p=doc.addPage([595.28,841.89]);p.drawImage(png,{x:0,y:0,width:595.28,height:841.89});c.width=c.height=0;}
   doc.setProducer('Siman');doc.setKeywords(['siman',meta.id]);doc.setModificationDate(new Date());
   return doc.save();
 }
@@ -378,12 +386,19 @@ async function open(opts){
   try{
     const pdf=await pdfjs().getDocument({data:bytes.slice(0),isEvalSupported:false}).promise;u.pdf=pdf;u.pages=[];
     const avail=Math.min(900,P.clientWidth-32);
+    // 6.10.9: העמודים מצוירים אחד-אחד וכשמתקרבים אליהם בגלילה (קודם כולם בבת אחת: באייפד עם 25+ עמודים
+    // נגמר זיכרון הקנבסים ועמודים יצאו ריקים), ובמסמך של יותר מ-15 עמודים ברזולוציה 1
+    const dpr=pdf.numPages>15?1:Math.min(2,devicePixelRatio||1),q=[];let busyR=false;
+    const pump=async()=>{if(busyR)return;busyR=true;
+      while(q.length){const x=q.shift();try{x.cv.width=x.vp.width*dpr;x.cv.height=x.vp.height*dpr;await x.pg.render({canvasContext:x.cv.getContext('2d'),viewport:x.pg.getViewport({scale:x.sc*dpr})}).promise;}catch(e){console.warn('page render',e);}}
+      busyR=false;};
+    const io='IntersectionObserver' in window?new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){io.unobserve(e.target);q.push(e.target._r);}pump();},{root:P,rootMargin:'800px 0px'}):null;u.io=io;
     for(let i=1;i<=pdf.numPages;i++){const pg=await pdf.getPage(i);const v1=pg.getViewport({scale:1});const sc=avail/v1.width;const vp=pg.getViewport({scale:sc});
       const box=document.createElement('div');box.className='s-page';box.style.width=vp.width+'px';box.style.height=vp.height+'px';box.dataset.p=i-1;
-      const cv=document.createElement('canvas');cv.dir='ltr';cv.style.direction='ltr';const dpr=Math.min(2,devicePixelRatio||1);cv.width=vp.width*dpr;cv.height=vp.height*dpr;box.append(cv);
+      const cv=document.createElement('canvas');cv.dir='ltr';cv.style.direction='ltr';box.append(cv);
       const lay=document.createElement('div');lay.className='s-lay';box.append(lay);const pn=document.createElement('span');pn.className='s-pn';pn.textContent=`עמוד ${i} מתוך ${pdf.numPages}`;box.append(pn);P.append(box);
       u.pages.push({vp,box,lay,page:pg});
-      pg.render({canvasContext:cv.getContext('2d'),viewport:pg.getViewport({scale:sc*dpr})});
+      box._r={pg,cv,vp,sc};if(io)io.observe(box);else{q.push(box._r);pump();}
     }
   }catch(e){busy(false);u.dirty=false;close();throw new Error('לא הצלחתי לקרוא את המסמך: '+(e.message||e));}
   busy(false);
@@ -549,7 +564,7 @@ async function open(opts){
   // on a touch screen: say once how fields are placed
   if(matchMedia('(pointer:coarse)').matches){const h=document.createElement('div');h.className='s-hint';h.innerHTML='<b>הקשה קצרה</b> על המסמך מוסיפה שדה במקום הזה. גלילה לא מוסיפה כלום.';u.root.append(h);setTimeout(()=>h.classList.add('off'),7000);setTimeout(()=>h.remove(),7500);}
   u.onDel=e=>{if((e.key==='Delete'||e.key==='Backspace')&&u.sel&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){e.preventDefault();u.sel.el.remove();u.fields=u.fields.filter(x=>x!==u.sel);u.sel=null;drawSigners();}};
-  u.cleanup=()=>{if(u.pdf)u.pdf.destroy();};
+  u.cleanup=()=>{if(u.io)u.io.disconnect();if(u.pdf)u.pdf.destroy();}; // 6.10.9
   drawTargets(u.targets);qpCount();
   if(u.targets.length)setTimeout(()=>say(`נמצאו במסמך ${u.targets.length} מקומות למילוי (מסומנים בצהוב). לחיצה על סימון מוסיפה שם שדה, × מסיר אותו`),400);
   drawSigners();
@@ -611,7 +626,10 @@ function links(rec,o){
 
 /* ---------- the documents I sent */
 async function list(o){
-  o=o||{};const u=shell('המסמכים ששלחתי');const l=listGet();
+  o=o||{};const u=shell('המסמכים ששלחתי');
+  // 6.10.9: מסמך שעברו 30 הימים שלו כבר נמחק מהשרת: יוצא מהרשימה ולא נשאל עליו (קודם הופיעה שגיאה 404 כל פעם)
+  const exp=r=>{const t=new Date(r.expires||0).getTime();return t>0?t:new Date(r.created).getTime()+30*864e5;};
+  const l0=listGet(),l=l0.filter(r=>!(exp(r)<Date.now()));if(l.length!==l0.length)listSet(l);
   if(!l.length){u.body.innerHTML=`<div class="s-wide"><div class="s-card empty"><h2>עוד לא שלחת מסמכים</h2><p>פותחים מסמך, לוחצים "שיתוף" ובוחרים "שליחה לחתימה בקישור".</p></div></div>`;return;}
   u.body.innerHTML=`<div class="s-wide">${l.map(r=>`<div class="s-card" data-id="${r.id}"><h4 style="justify-content:space-between"><span dir="auto">${esc(r.title)}</span><small style="color:#5D6982;font-weight:400">${fmtDate(r.created)}</small></h4><div data-st><span class="chip">בודק…</span></div></div>`).join('')}</div>`;
   const draw=async r=>{const card=u.body.querySelector(`[data-id="${r.id}"]`);if(!card)return;const st=card.querySelector('[data-st]');
@@ -628,7 +646,7 @@ async function list(o){
         ${m.signers.filter(s=>s.reason).map(s=>`<p class="hint">${esc(s.name)} כתב/ה: ${esc(s.reason)}</p>`).join('')}`:'<span class="chip">קישור לצפייה</span>')+
       `<div class="lnk">${m.mode==='sign'?`<button class="s-btn sm ${done===all?'pri':''}" data-dl="${r.id}" ${done?'':'disabled'}>${done===all?'הורדת המסמך החתום':'הורדה עם החתימות עד עכשיו'}</button>`:''}
        <a class="s-btn sm" href="${ownerLink(r.id,r.k)}" target="_blank" rel="noopener">צפייה במסמך</a><button class="s-btn sm" data-links="${r.id}">הקישורים</button><button class="s-btn sm" data-rm="${r.id}">מחיקה מהשרת</button></div>`;};
-  l.forEach(draw);
+  {const q=l.slice();const run=async()=>{while(q.length)try{await draw(q.shift());}catch(e){console.warn('list',e);}};for(let i=0;i<4;i++)run();} // 6.10.9: עד 4 בקשות בבת אחת
   u.body.addEventListener('click',async e=>{
     const el=e.target.closest('[data-dl],[data-links],[data-rm],[data-forget],[data-one],[data-all],[data-zip],[data-close]');if(!el||!u.body.contains(el))return;const id=el.dataset;const r=l.find(x=>x.id===(id.dl||id.links||id.rm||id.forget||id.one||id.all||id.zip||id.close));if(!r)return;
     if(id.close){try{await api(`/${r.id}/close?k=${encodeURIComponent(r.k)}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({closed:!(r.meta&&r.meta.open&&r.meta.open.closed)})});say(r.meta.open.closed?'הקישור פתוח שוב לחתימות':'הקישור נסגר. אי אפשר לחתום עליו יותר');draw(r);}catch(err){say(err.message,1);}return;}

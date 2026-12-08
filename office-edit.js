@@ -354,7 +354,7 @@ async function xlsxToPages(bytes,progress){
   const files=await sheetFiles(zip);
   const wb=XLSX.read(bytes,{type:'array',cellStyles:true,cellNF:true});
   const host=makeHost(0);
-  const pages=[],mp=[];
+  const pages=[],mp=[],truncated=[];
   // charts (xl-charts.js): the parts they need, read once
   const XC=window.XL_CHARTS,T=new Map();
   if(XC)for(const p of Object.keys(zip.files))if(/^xl\/(drawings|charts|theme|worksheets\/_rels)\/.*\.(xml|rels)$/.test(p))T.set(p,await zip.file(p).async('string'));
@@ -380,6 +380,9 @@ async function xlsxToPages(bytes,progress){
       // the page also takes in the charts that sit next to the table
       for(const ch of charts){const t=ch.to||{c:ch.from.c+8,r:ch.from.r+15};lastR=Math.max(lastR,t.r);lastC=Math.max(lastC,t.c);}
       const rN=Math.min(R1,lastR),cN=Math.min(C1,lastC);
+      // 6.10.9: גיליון גדול מהתקרה (5,000 שורות / 80 עמודות) לא נחתך בשקט: הערה בראש העמוד הראשון שלו, וסימון במפה
+      const cut=lastR>R1||lastC>C1?`בגיליון "${wb.SheetNames[si]}" מוצגות רק ${lastR>R1?(R1+1).toLocaleString('he-IL')+' השורות הראשונות':''}${lastR>R1&&lastC>C1?' ו-':''}${lastC>C1?(C1+1)+' העמודות הראשונות':''}. את כל הגיליון רואים בעריכה או ב-Excel`:null;
+      if(cut)truncated.push({sheet:wb.SheetNames[si],rows:lastR+1,cols:lastC+1,shownRows:R1+1,shownCols:C1+1});
       const cols=ws['!cols']||[],rows=ws['!rows']||[];
       const cw=[],rh=[];
       for(let c=0;c<=cN;c++){const d=cols[c]||{};cw.push(d.hidden?0:Math.round(d.wpx||(d.wch?d.wch*7+5:d.width?d.width*7+5:64)));}
@@ -434,6 +437,7 @@ async function xlsxToPages(bytes,progress){
         const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
         const left=rtl?pw-M-tableW*scale:M;
         g.drawImage(cv,Math.round(left*2),M*2,Math.round(tableW*scale*2),Math.round(t.offsetHeight*scale*2));
+        if(cut&&r0===0){g.save();g.font='bold 20px Arial, sans-serif';g.fillStyle='#C00000';g.direction='rtl';g.textAlign='right';g.fillText(cut,pw*2-M*2,M*2-22,pw*2-M*4);g.restore();}
         for(const ch of charts){
           if(ch.from.r<r0||ch.from.r>=r1)continue;
           try{
@@ -453,7 +457,7 @@ async function xlsxToPages(bytes,progress){
     }
   }finally{host.remove();}
   if(!pages.length)throw new Error('לא נמצא תוכן בגיליונות');
-  return{pages,map:{kind:'xlsx',pages:mp}};
+  return{pages,map:{kind:'xlsx',pages:mp,truncated:truncated.length?truncated:null}};
 }
 
 async function toPdf(kind,bytes,progress){
@@ -695,7 +699,7 @@ async function exportXlsx(src,map,items){
 /* ------------------------------------------------------------ old Word (.doc, 97–2003) */
 // Reads the text and tables of a binary .doc and builds a clean .docx from them.
 // (the text-only reader: used when the formatted reader below cannot read a file)
-function docText(bytes){
+function docText(bytes,info){
   if(!window.XLSX||!XLSX.CFB)throw new Error('רכיב הקריאה לא נטען');
   let cfb;try{cfb=XLSX.CFB.read(bytes,{type:'array'});}catch(e){throw new Error('הקובץ לא נראה כמו מסמך Word');}
   const wd=XLSX.CFB.find(cfb,'WordDocument');if(!wd)throw new Error('הקובץ לא נראה כמו מסמך Word');
@@ -707,6 +711,7 @@ function docText(bytes){
   const tbl=XLSX.CFB.find(cfb,(flags&0x0200)?'1Table':'0Table');if(!tbl)throw new Error('חסר חלק בקובץ');
   const T=Uint8Array.from(tbl.content),tv=new DataView(T.buffer);
   const ccpText=dv.getInt32(76,true),fcClx=dv.getUint32(418,true),lcbClx=dv.getUint32(422,true);
+  if(info)info.notesLost=dv.getInt32(80,true)>0||dv.getInt32(96,true)>0||dv.getInt32(100,true)>0;// 6.10.9: יש הערות שוליים / סיום / תיבות טקסט שהקורא הפשוט משמיט
   let p=fcClx;const end=fcClx+lcbClx;
   while(p<end&&T[p]===1){p+=3+tv.getUint16(p+1,true);}       // skip Prc
   if(T[p]!==2)throw new Error('לא הצלחתי לקרוא את הטקסט בקובץ');
@@ -977,7 +982,7 @@ function docRead(bytes){
   }
   // ---- read a stretch of text into paragraphs of runs
   let fldN=0;
-  function readRange(a,b,shapes){
+  function readRange(a,b,shapes,marks){
     const paras=[];let runs=[],cur=null,field=[];
     const flush=()=>{if(cur){runs.push(cur);cur=null;}};
     for(let cp=a;cp<b;cp++){
@@ -993,6 +998,7 @@ function docRead(bytes){
       if(ch==='\r'||ch==='\x07'){flush();if(!inCode||ch==='\x07'){const pr=byFc(papRuns,fc);paras.push({runs,end:ch,papG:pr?pr[2]:null,istd:pr?pr[3]:0,pcG:pc.g,markG:g});runs=[];}continue;}
       if(inCode)continue;
       if(ch==='\x01'||ch==='\x08'){flush();runs.push({ch,g,pcG:pc.g,cp});continue;}
+      if(ch==='\x02'&&marks&&marks.has(cp)){flush();runs.push({t:marks.get(cp),g,pcG:pc.g,fld:null});continue;}// 6.10.9: סימן של הערת שוליים / סיום, ממוספר
       if('\x02\x03\x04\x05\x1f'.includes(ch))continue;
       const t=ch==='\x1e'?'-':ch;
       if(cur&&cur.g===g&&cur.pcG===pc.g&&cur.fld===fld&&!'\t\x0b\x0c\x0e'.includes(t)&&!'\t\x0b\x0c\x0e'.includes(cur.t.slice(-1)))cur.t+=t;
@@ -1031,8 +1037,28 @@ function docRead(bytes){
   {const [fc,lcb]=fcl(11);if(lcb&&ccpHdd>0){const n=lcb/4-1;const cpAt=i=>tv.getInt32(fc+i*4,true);
     const names=['evenH','oddH','evenF','oddF','firstH','firstF'];
     for(let k=0;k<6;k++){const i=6+k;if(i+1>n)break;const a=cpAt(i),b=cpAt(i+1);if(b>a){const ps=readRange(hdrBase+a,hdrBase+b,shapesHdr);if(ps.length>1&&!ps[ps.length-1].runs.length)ps.pop();hf[names[k]]=ps;}}}}
-  const body=readRange(0,ccpText,shapesMain);
-  return{body,hf,sec,fonts,lists,lfos,defF,defFo,fontOf:i=>fonts[i]};
+  // 6.10.9: הערות שוליים, הערות סיום ותיבות טקסט (הסיפורים שאחרי הטקסט הראשי) נכנסים לסוף המסמך תחת "הערות",
+  // והסימנים בטקסט ממוספרים [1], [2]… (קודם הם ירדו בשקט). אם הקריאה נכשלת, notes.lost מסמן למי שקרא שחסר תוכן
+  const marks=new Map(),extra=[],notes={footnotes:0,endnotes:0,textboxes:0,lost:false};
+  try{
+    const ccpAtn=lw(7),ccpEdn=lw(8),ccpTxbx=cslw>9?lw(9):0;
+    const ednBase=hdrBase+ccpHdd+lw(6)+ccpAtn,txBase=ednBase+ccpEdn;
+    const cps=i=>{const [fc,lcb]=fcl(i);const o=[];for(let k=0;k*4<lcb;k++)o.push(tv.getInt32(fc+k*4,true));return o;};
+    const trim=ps=>{while(ps.length&&!ps[ps.length-1].runs.some(r=>(r.t||'').trim()||r.img))ps.pop();return ps;};
+    let num=0;
+    for(const [refI,txtI,base,len,kind] of [[2,3,ccpText,ccpFtn,'footnotes'],[46,47,ednBase,ccpEdn,'endnotes']]){
+      if(len<=0)continue;const [rfc,rlcb]=fcl(refI),n=rlcb>4?Math.floor((rlcb-4)/6):0,tc=cps(txtI);
+      for(let k=0;k<n&&k+1<tc.length;k++){
+        const lab=String(++num);marks.set(tv.getInt32(rfc+k*4,true),'['+lab+']');
+        const ps=trim(readRange(base+tc[k],base+tc[k+1],null));if(!ps.length)continue;
+        ps[0].runs.unshift({t:lab+'. ',c:ps[0].runs[0]?{...ps[0].runs[0].c,va:null}:{}});extra.push(...ps);notes[kind]++;}
+    }
+    const head=t=>({runs:[{t,c:{b:true,bCs:true,sz:24,szCs:24}}],pp:{bidi:true,before:240,after:120},end:'\r',mark:{}});
+    if(extra.length)extra.unshift(head('הערות'));
+    if(ccpTxbx>0){const ps=readRange(txBase,txBase+ccpTxbx,null).filter(p=>p.runs.some(r=>(r.t||'').trim()));if(ps.length){extra.push(head('תיבות טקסט'),...ps);notes.textboxes=ps.length;}}
+  }catch(e){console.warn('doc notes',e);marks.clear();extra.length=0;notes.lost=true;}
+  const body=readRange(0,ccpText,shapesMain,marks).concat(extra);
+  return{body,hf,sec,fonts,lists,lfos,defF,defFo,fontOf:i=>fonts[i],notes};
 }
 // paragraphs → blocks: paragraphs and tables (a row ends on a mark that carries the row's own formatting)
 function docModelBlocks(paras){
@@ -1288,7 +1314,7 @@ async function docToDocxFormatted(bytes){
   const pw=S.land&&S.w<S.h?S.h:S.w,ph=S.land&&S.w<S.h?S.w:S.h;
   zip.file('word/document.xml',`${XML_HEAD}<w:document ${ns}><w:body>${bodyXml}<w:sectPr>${hRef}<w:pgSz w:w="${pw}" w:h="${ph}"${S.land?' w:orient="landscape"':''}/><w:pgMar w:top="${S.t}" w:right="${S.r}" w:bottom="${S.b}" w:left="${S.l}" w:header="${S.hd}" w:footer="${S.fd}" w:gutter="0"/>${S.title?'<w:titlePg/>':''}${heb?'<w:bidi/>':''}</w:sectPr></w:body></w:document>`);
   const tables=(bodyXml.match(/<w:tbl>/g)||[]).length,paras=(bodyXml.match(/<w:p>/g)||[]).length;
-  return{bytes:await zip.generateAsync({type:'uint8array',compression:'DEFLATE'}),paras,tables,formatted:true};
+  return{bytes:await zip.generateAsync({type:'uint8array',compression:'DEFLATE'}),paras,tables,formatted:true,notes:M.notes};
 }
 async function docToDocx(bytes){
   try{return await docToDocxFormatted(bytes);}
@@ -1296,7 +1322,7 @@ async function docToDocx(bytes){
   return docToDocxPlain(bytes);
 }
 async function docToDocxPlain(bytes){
-  const blocks=docBlocks(docText(bytes));
+  const info={};const blocks=docBlocks(docText(bytes,info));
   const heb=blocks.some(b=>b.t==='p'?HEB.test(b.text):b.rows.some(r=>r.some(c=>c.some(x=>HEB.test(x)))));
   let body='',paras=0,tables=0;
   for(const b of blocks){
@@ -1316,7 +1342,7 @@ async function docToDocxPlain(bytes){
   const font=heb?'Arial':'Calibri';
   zip.file('word/styles.xml',`${XML_HEAD}<w:styles xmlns:w="${NS.w}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="${font}" w:hAnsi="${font}" w:cs="Arial" w:eastAsia="${font}"/><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="en-US" w:bidi="he-IL"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>`);
   zip.file('word/document.xml',`${XML_HEAD}<w:document xmlns:w="${NS.w}" xmlns:r="${NS.r}"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/>${heb?'<w:bidi/>':''}</w:sectPr></w:body></w:document>`);
-  return{bytes:await zip.generateAsync({type:'uint8array',compression:'DEFLATE'}),paras,tables};
+  return{bytes:await zip.generateAsync({type:'uint8array',compression:'DEFLATE'}),paras,tables,notes:{lost:!!info.notesLost}};
 }
 
 window.OFFICE_EDIT={toPdf,exportDocx,exportXlsx,docToDocx};

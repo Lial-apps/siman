@@ -119,9 +119,12 @@
     var sync = function () { var x = Math.abs(row.scrollLeft), max = row.scrollWidth - row.clientWidth; bs[0].disabled = x < 24; bs[1].disabled = x > max - 24; };
     bs.forEach(function (b) { b.addEventListener('click', function () { var d = +b.getAttribute('data-d'); row.scrollBy({ left: d * step() * (rtl ? -1 : 1) }); }); });
     row.addEventListener('scroll', sync, { passive: true });
-    addEventListener('resize', sync);
+    recentSync = sync;
     sync();
   }
+  // 6.10.9: מאזין resize אחד לכל הדף (קודם נוסף מאזין חדש בכל ציור של הרשימה), והוא מעדכן את השורה הנוכחית
+  var recentSync = null;
+  addEventListener('resize', function () { if (recentSync) recentSync(); });
 
   /* ---------------------------------------------------------------- 5. הסרגל העליון בשתי שורות
      שורה עליונה: הלוגו מימין, ומשמאל חיפוש, שיתוף, שפה, צבע והגדרות. שורה שנייה: "קלמר" אחד עם הכלים ואחריהם הפעולות.

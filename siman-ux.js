@@ -15,16 +15,16 @@ const lang=()=>document.documentElement.getAttribute('lang')||'he';
 const T={
   he:{resume:'להמשיך מאיפה שהפסקת?',resumeSub:(n,t)=>`${n} · נשמר ${t}`,go:'המשך',drop:'לא, להתחיל מחדש',recent:'ממשיכים מאיפה שעצרנו',clear:'ניקוי',remove:'הסרה מהרשימה',
     ago:{now:'לפני רגע',min:n=>`לפני ${n} דק׳`,hr:n=>`לפני ${n} שע׳`,day:n=>`לפני ${n} ימים`},more:'עוד',reflowOn:'תצוגת טלפון',reflowOff:'תצוגת דף',reflowTip:'תצוגת טלפון: הטקסט נשבר לרוחב המסך. הקובץ עצמו לא משתנה',
-    restored:'הטיוטה שוחזרה. השינויים האחרונים שלך כאן',redo:'בצע שוב (Ctrl+Y)',savedLocal:'הטיוטה נשמרת אוטומטית במכשיר'},
+    restored:'הטיוטה שוחזרה. השינויים האחרונים שלך כאן',redo:'בצע שוב (Ctrl+Y)',savedLocal:'הטיוטה נשמרת אוטומטית במכשיר',forget:'לא לזכור במכשיר הזה',keep:'לזכור קבצים אחרונים במכשיר הזה'},
   ar:{resume:'المتابعة من حيث توقفت؟',resumeSub:(n,t)=>`${n} · حُفظ ${t}`,go:'متابعة',drop:'لا، البدء من جديد',recent:'الملفات الأخيرة',clear:'مسح',remove:'إزالة من القائمة',
     ago:{now:'قبل لحظة',min:n=>`قبل ${n} د`,hr:n=>`قبل ${n} س`,day:n=>`قبل ${n} أيام`},more:'المزيد',reflowOn:'عرض الهاتف',reflowOff:'عرض الصفحة',reflowTip:'عرض الهاتف: يلتف النص على عرض الشاشة. الملف نفسه لا يتغير',
-    restored:'تمت استعادة المسودة',redo:'إعادة (Ctrl+Y)',savedLocal:'تُحفظ المسودة تلقائيًا على الجهاز'},
+    restored:'تمت استعادة المسودة',redo:'إعادة (Ctrl+Y)',savedLocal:'تُحفظ المسودة تلقائيًا على الجهاز',forget:'عدم التذكر على هذا الجهاز',keep:'تذكّر الملفات الأخيرة على هذا الجهاز'},
   ru:{resume:'Продолжить с того места?',resumeSub:(n,t)=>`${n} · сохранено ${t}`,go:'Продолжить',drop:'Нет, начать заново',recent:'Недавние файлы',clear:'Очистить',remove:'Убрать из списка',
     ago:{now:'только что',min:n=>`${n} мин назад`,hr:n=>`${n} ч назад`,day:n=>`${n} дн назад`},more:'Ещё',reflowOn:'Вид для телефона',reflowOff:'Вид страницы',reflowTip:'Вид для телефона: текст переносится по ширине экрана. Сам файл не меняется',
-    restored:'Черновик восстановлен',redo:'Повторить (Ctrl+Y)',savedLocal:'Черновик сохраняется на устройстве автоматически'},
+    restored:'Черновик восстановлен',redo:'Повторить (Ctrl+Y)',savedLocal:'Черновик сохраняется на устройстве автоматически',forget:'Не запоминать на этом устройстве',keep:'Запоминать недавние файлы на этом устройстве'},
   en:{resume:'Pick up where you left off?',resumeSub:(n,t)=>`${n} · saved ${t}`,go:'Continue',drop:'No, start fresh',recent:'Recent files',clear:'Clear',remove:'Remove from list',
     ago:{now:'just now',min:n=>`${n} min ago`,hr:n=>`${n} h ago`,day:n=>`${n} d ago`},more:'More',reflowOn:'Phone view',reflowOff:'Page view',reflowTip:'Phone view: text wraps to the screen width. The file itself does not change',
-    restored:'Draft restored',redo:'Redo (Ctrl+Y)',savedLocal:'The draft is saved on this device automatically'}
+    restored:'Draft restored',redo:'Redo (Ctrl+Y)',savedLocal:'The draft is saved on this device automatically',forget:'Don\'t remember on this device',keep:'Remember recent files on this device'}
 };
 const L=()=>T[lang()]||T.he;
 const ago=t=>{const L0=L().ago,d=Date.now()-t;if(d<60e3)return L0.now;if(d<3600e3)return L0.min(Math.round(d/60e3));if(d<86400e3)return L0.hr(Math.round(d/3600e3));return L0.day(Math.round(d/86400e3));};
@@ -118,7 +118,7 @@ const css=document.createElement('style');css.textContent=`
 /* ------------------------------------------------------------ 1. autosave + resume (PDF) */
 // 6.10.7: טיוטה נפרדת לכל קובץ ('draft:pdf:'+שם). קודם הייתה אחת: פתיחת קובץ שני מחקה את הטיוטה של הראשון.
 // המפתח הישן 'draft:pdf' עוד נקרא פעם אחת (מוצע לשחזור ונמחק אחרי שחזור או ויתור)
-const DRAFT='draft:pdf',dkey=n=>DRAFT+':'+n;let saveT=null,suppress=false,dirtyDoc=null,dirtyName='';
+const DRAFT='draft:pdf',dkey=n=>DRAFT+':'+n;let saveT=null,suppress=false,dirtyDoc=null,dirtyName='',redoSync=null;
 window.SIMAN_DRAFT_DEL=n=>DB.del(dkey(n)); // 6.10.7: לשונית שנסגרה בלי שמירה (siman-plus.js)
 async function saveDraft(){
   if(typeof S==='undefined'||!S.doc||!S.bytes||S.office||!S.dirty)return;
@@ -134,7 +134,7 @@ function schedule(){clearTimeout(saveT);saveT=setTimeout(saveDraft,2500);}
 function hookDirty(){
   if(typeof setDirty!=='function')return;const orig=setDirty;
   // 6.10.7: נמחקת רק הטיוטה של הקובץ שנשמר. פתיחת קובץ אחר (S.doc אחר) לא מוחקת כלום
-  window.setDirty=function(v){orig(v);if(suppress)return;
+  window.setDirty=function(v){orig(v);if(redoSync)redoSync();if(suppress)return; // 6.10.9: כפתור "בצע שוב"
     if(v){dirtyDoc=S.doc;dirtyName=S.name;schedule();}
     else{clearTimeout(saveT);if(dirtyDoc&&S.doc===dirtyDoc)DB.del(dkey(dirtyName));dirtyDoc=null;}};
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&typeof S!=='undefined'&&S.dirty){clearTimeout(saveT);saveDraft();}});
@@ -166,7 +166,11 @@ async function resume(d){
 
 /* ------------------------------------------------------------ 2. recent files */
 const RECENT='recent';
+// 6.10.9: אפשר לכבות את שמירת הקבצים האחרונים במכשיר (ברירת מחדל: פועל)
+const RECENT_OFF='siman.ux.recentOff';
+const recentOn=()=>{try{return localStorage.getItem(RECENT_OFF)!=='1';}catch(_){return true;}};
 async function remember(file){
+  if(!recentOn())return;
   if(!file||!file.size||file.size>MAX_FILE)return;
   const list=(await DB.get(RECENT))||[];
   let bytes;try{bytes=new Uint8Array(await file.arrayBuffer());}catch(_){return;}
@@ -180,11 +184,17 @@ function hookOpen(){
 }
 async function renderRecent(){
   const home=document.querySelector('.v7-home');if(!home)return;
-  let box=home.querySelector('.ux-recent');const list=(await DB.get(RECENT))||[];
+  let box=home.querySelector('.ux-recent');
+  // 6.10.9: כשהשמירה כבויה מוצג רק כפתור קטן שמחזיר אותה
+  if(!recentOn()){const Lk=L();if(!box){box=document.createElement('section');box.className='ux-recent';const anchor=home.querySelector('.v7-new');if(anchor)home.insertBefore(box,anchor);else home.append(box);}
+    box.innerHTML=`<div class="hd"><button type="button" data-keep>${esc(Lk.keep)}</button></div>`;
+    box.querySelector('[data-keep]').onclick=()=>{try{localStorage.removeItem(RECENT_OFF);}catch(_){}box.remove();};return;}
+  const list=(await DB.get(RECENT))||[];
   if(!list.length){if(box)box.remove();return;}
   const Lx=L();if(!box){box=document.createElement('section');box.className='ux-recent';const anchor=home.querySelector('.v7-new');if(anchor)home.insertBefore(box,anchor);else home.append(box);}
-  box.innerHTML=`<div class="hd"><h2>${esc(Lx.recent)}</h2><button type="button" data-clear>${esc(Lx.clear)}</button></div><div class="ls">${list.map((x,i)=>`<button type="button" class="ux-rf" data-i="${i}">${ICON[kindOf(x.name)]||ICON.pdf}<span class="n"><b>${esc(x.name)}</b><small>${esc(ago(x.time))} · ${Math.max(1,Math.round(x.size/1024))}KB</small></span><span class="x" role="button" data-x="${i}" title="${esc(Lx.remove)}" aria-label="${esc(Lx.remove)}">×</span></button>`).join('')}</div>`;
+  box.innerHTML=`<div class="hd"><h2>${esc(Lx.recent)}</h2><button type="button" data-clear>${esc(Lx.clear)}</button><button type="button" data-forget>${esc(Lx.forget)}</button></div><div class="ls">${list.map((x,i)=>`<button type="button" class="ux-rf" data-i="${i}">${ICON[kindOf(x.name)]||ICON.pdf}<span class="n"><b>${esc(x.name)}</b><small>${esc(ago(x.time))} · ${Math.max(1,Math.round(x.size/1024))}KB</small></span><span class="x" role="button" data-x="${i}" title="${esc(Lx.remove)}" aria-label="${esc(Lx.remove)}">×</span></button>`).join('')}</div>`;
   box.querySelector('[data-clear]').onclick=async()=>{await DB.del(RECENT);box.remove();};
+  box.querySelector('[data-forget]').onclick=async()=>{try{localStorage.setItem(RECENT_OFF,'1');}catch(_){}await DB.del(RECENT);renderRecent();}; // 6.10.9
   box.querySelectorAll('[data-x]').forEach(x=>x.onclick=async e=>{e.stopPropagation();const i=+x.dataset.x;list.splice(i,1);await DB.set(RECENT,list);renderRecent();});
   box.querySelectorAll('.ux-rf').forEach(b=>b.onclick=async()=>{const x=list[+b.dataset.i];if(!x)return;
     const type=kindOf(x.name)==='pdf'?'application/pdf':'';await openFile(new File([x.bytes],x.name,type?{type}:{}));});
@@ -199,8 +209,11 @@ function watchHome(){
 function redoButton(){
   const u=$('undo');if(!u||$('redoBtn'))return;
   const b=document.createElement('button');b.className=u.className;b.id='redoBtn';b.title=L().redo;b.setAttribute('aria-label',L().redo);b.textContent='↷';
-  b.onclick=()=>{if(typeof redoAct==='function')redoAct();};u.after(b);
-  const sync=()=>{b.disabled=!(typeof S!=='undefined'&&S.redo&&S.redo.length);};setInterval(()=>{if(!document.hidden)sync();},500);sync();
+  b.onclick=()=>{if(typeof redoAct==='function')redoAct();sync();};u.after(b);
+  const sync=()=>{b.disabled=!(typeof S!=='undefined'&&S.redo&&S.redo.length);};
+  // 6.10.9: בלי טיימר קבוע: מתעדכן מ-setDirty ואחרי לחיצה או מקש
+  redoSync=sync;const later=()=>setTimeout(sync,0);
+  document.addEventListener('pointerup',later,true);document.addEventListener('keyup',later,true);sync();
 }
 
 /* ------------------------------------------------------------ 4. the "more" menu in the phone bar */

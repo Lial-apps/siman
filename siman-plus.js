@@ -2755,7 +2755,8 @@ async function stripsOf(src, w, hh) {
 /* ---- framing a photographed page: find the sheet, let the person fix the frame, cut it out straight ---- */
 async function decodeImg(src) {
   try { return await createImageBitmap(src, { imageOrientation: 'from-image' }); }
-  catch (_) { return await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(src); }); }
+  // 6.10.9: הכתובת הזמנית משתחררת אחרי הטעינה (גם בכישלון)
+  catch (_) { return await new Promise((res, rej) => { const im = new Image(), u = URL.createObjectURL(src); im.onload = () => { URL.revokeObjectURL(u); res(im); }; im.onerror = e => { URL.revokeObjectURL(u); rej(e); }; im.src = u; }); }
 }
 function scaled(img, w, hh, max) {
   const k = Math.min(1, max / Math.max(w, hh)), c = document.createElement('canvas');
@@ -2929,7 +2930,8 @@ const blockText = b => b.t === 'table' ? b.rows.map(r => r.join('\t')).join('\n'
 
 /* ---------- Word (.docx) from blocks — RTL aware ---------- */
 function blocksDocx(pages) {
-  const X = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  // 6.10.9: תווי בקרה שוברים את קובץ ה-Word, לכן הם מוסרים
+  const X = t => String(t).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const LANGTAG = { ru: 'ru-RU', fr: 'fr-FR', es: 'es-ES', en: 'en-US', he: 'en-US', ar: 'en-US' };
   const all = pages.flat().map(b => b.text || (b.rows || []).flat().join(' ')).join(' ');
   const docRtl = paraDir(all, 'R') === 'R';

@@ -43,7 +43,7 @@
 
 <h2>מה כן נשלח מהמכשיר, ולמה</h2>
 <ul>
-<li><b>תרגום:</b> בתרגום המובנה (ברירת המחדל) הטקסט של המסמך (לא הקובץ עצמו) נשלח לשירות התרגום שלנו ומשם ל-Google (Gemini). מי שבוחר בהגדרות לתרגם עם מפתח Claude משלו: הטקסט ותמונה של כל עמוד שמתורגם בתוך המסמך נשלחים ישירות מהמכשיר ל-Anthropic (Claude), עם המפתח שלו, ולא עוברים דרכנו; המפתח נשמר רק במכשיר. עם מפתח Gemini אישי הטקסט נשלח ישירות ל-Google. בכל המקרים הטקסט משמש רק לתרגום.</li>
+<li><b>תרגום:</b> בתרגום המובנה (ברירת המחדל) הטקסט של המסמך (לא הקובץ עצמו) נשלח לשירות התרגום שלנו ומשם ל-Google (Gemini). מי שבוחר בהגדרות לתרגם עם מפתח Claude משלו: הטקסט ותמונה של כל עמוד שמתורגם בתוך המסמך נשלחים ישירות מהמכשיר ל-Anthropic (Claude), עם המפתח שלו, ולא עוברים דרכנו; המפתח נשמר רק במכשיר. עם מפתח Gemini אישי הטקסט של התרגום נשלח ישירות ל-Google. בכל המקרים הטקסט משמש רק לתרגום. <!-- 6.10.9 --> שימו לב: גם עם מפתח Gemini אישי, העוזר החכם, קריאת דפים (מדף למסמך, Word חכם) וסיכום תמלילים עוברים דרך השרת של סימן, עם המפתח שלכם, רק לבקשה הזו. המפתח לא נשמר אצלנו.</li>
 <li><b>העוזר החכם:</b> כששואלים שאלה על מסמך, מבקשים סיכום, כרטיסיות, בוחן או מפת חשיבה, או נותנים לעוזר לערוך קובץ Word, Excel או מצגת, נשלחים הטקסט של המסמך (או של כל הקבצים, אם בחרתם "לשאול על כל הקבצים") והשאלה. הם עוברים דרך השרת שלנו ל-Google Gemini, רק כדי לענות.</li>
 <li><b>תמונות של דפים:</b> ב"מדף למסמך" (כתב יד וסריקות) וב"Word חכם", תמונת העמוד נשלחת ל-Google Gemini כדי לקרוא אותה.</li>
 <li><b>תמלילים:</b> התמלול עצמו נעשה במכשיר, והשמע לא נשלח לשום מקום. רק אם מבקשים סיכום, שאלות, פרקים, כרטיסיות או תרגום של תמליל, נשלח הטקסט של התמליל (בלי השמע) ל-Google Gemini.</li>
@@ -68,6 +68,8 @@
 
 <h2>מה נשמר במכשיר</h2>
 <p>ההגדרות, החתימות השמורות, החותמת, הפרטים לשימוש חוזר במילוי טפסים, התמלילים ומילון התיקונים נשמרים בזיכרון המקומי של הדפדפן במכשיר שלכם בלבד. מחיקת נתוני האתר בדפדפן מוחקת אותם.</p>
+<!-- 6.10.9 -->
+<p><b>קבצים אחרונים וטיוטות:</b> כדי שתוכלו לחזור לקובץ בלחיצה, עותק מלא של הקבצים האחרונים שפתחתם (עד 8 קבצים) נשמר בזיכרון המקומי של הדפדפן במכשיר הזה. גם טיוטה של PDF שעוד לא נשמר נשמרת שם אוטומטית, כדי שאפשר יהיה להמשיך מאיפה שהפסקתם. זה לא עולה לשום שרת. במכשיר משותף כדאי לכבות את זה: במסך הפתיחה, ליד "ממשיכים מאיפה שעצרנו", לוחצים "לא לזכור במכשיר הזה" (הרשימה נמחקת), ואפשר להחזיר בכל עת. "ניקוי" מוחק את הרשימה בלבד.</p>
 
 <h2>אבטחה</h2>
 <p>כל התקשורת עם השרתים מוצפנת (HTTPS). מפתחות הגישה לשירותי הבינה המלאכותית שמורים בשרת כסוד מוצפן, ולא באפליקציה או בקוד. השרתים שלנו עונים רק לבקשות מהאפליקציה עצמה, שמגיעות עם אישור חתום שהמכשיר קיבל אחרי בדיקת Turnstile, ובכפוף למכסה יומית הוגנת.</p>
@@ -97,7 +99,7 @@
 <h2>What leaves your device</h2>
 <ul>
 <li><b>AI assistant, page reading and transcript summaries:</b> only when you ask, the document's or transcript's text (or a page image, for handwriting and "smart Word") goes through our server to Google Gemini, only to answer. Audio never leaves the device. Nothing is kept by us after the answer.</li>
-<li><b>Translation:</b> with the built-in service (the default), the document's text (not the file) goes to our translation service and on to Google's Gemini. If you choose your own Claude API key in the settings, the text and a picture of each page translated in place go straight from your device to Anthropic (Claude), not through us; the key stays on your device. With your own Gemini key the text goes straight to Google. In every case it is used only to translate.</li>
+<li><b>Translation:</b> with the built-in service (the default), the document's text (not the file) goes to our translation service and on to Google's Gemini. If you choose your own Claude API key in the settings, the text and a picture of each page translated in place go straight from your device to Anthropic (Claude), not through us; the key stays on your device. With your own Gemini key the translation text goes straight to Google. In every case it is used only to translate. Note: even with your own Gemini key, the AI assistant, page reading (handwriting, smart Word) and transcript summaries go through Siman's server with your key, for that request only; the key is not stored by us.</li>
 <li><b>Sign-up:</b> your email, optional name and newsletter choice are stored to manage your account and, if you agreed, to send updates about Siman. You can ask for deletion at any time.</li>
 <li><b>Account and updates:</b> for each user we store the email, name and sign-up date. We will email you about important changes to the service, such as plans and prices. Use of Siman is subject to the <a href="terms.html">terms of use</a>.</li>
 <li><b>Usage data:</b> once a day the app sends how many times you used each feature (for example: translation 3 times, signing twice), with your email and the app version. No file names, document content or signatures are sent. This is used only to improve Siman and is deleted with your account.</li>
@@ -108,6 +110,7 @@
 </ul>
 <h2>What stays on your device</h2>
 <p>Settings, saved signatures and sign-up details are kept in your browser's local storage on your device only.</p>
+<p><b>Recent files and drafts:</b> so you can reopen a file with one tap, a full copy of the files you opened last (up to 8) is kept in the browser's local storage on this device, and a draft of an unsaved PDF is kept there automatically. Nothing of this is uploaded. On a shared device you can turn it off: on the start screen, next to the recent files, choose "Don't remember on this device" (the list is deleted); you can turn it back on at any time.</p>
 <h2>No ads, no data sales</h2>
 <p>We don't sell data, show ads or use third-party trackers.</p>
 <h2>Where and how long</h2>

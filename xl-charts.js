@@ -75,7 +75,8 @@ function parse(text,acc){
   const pa=c1(chart,'plotArea');if(!pa)return null;
   const groups=chs(pa,NC).filter(e=>KIND[e.localName]);if(!groups.length)return null;
   const m={type:KIND[groups[0].localName],dir:'col',grouping:'clustered',series:[],title:null,legend:null,labels:false,pct:false,catName:false,catRev:false,valPos:'l',
-    valFmt:null,grid:false,catHide:false,valHide:false,markers:false,smooth:false,hole:50,gap:150,overlap:0,vary:false,min:null,max:null};
+    valFmt:null,grid:false,catHide:false,valHide:false,markers:false,smooth:false,hole:50,gap:150,overlap:0,vary:false,min:null,max:null,
+    groups:groups.length,axes:chs(pa,NC,'valAx').length};// 6.10.9: כמה סוגי תרשים וצירי ערכים יש (תרשים משולב / ציר משני לא נכתב מחדש מהמודל)
   const g0=groups[0];
   if(m.type==='bar'){m.dir=val(g0,'barDir','col');m.grouping=val(g0,'grouping','clustered');m.gap=+val(g0,'gapWidth',150);m.overlap=+val(g0,'overlap',0);}
   else if(m.type==='line'||m.type==='area')m.grouping=val(g0,'grouping','standard');
@@ -357,14 +358,51 @@ function chartXml(m,cells,opt={}){
   const txt='<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:defRPr></a:pPr><a:endParaRPr lang="he-IL"/></a:p></c:txPr>';
   const line='<c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr>';
   const horiz=m.type==='bar'&&m.dir==='bar';
+  // 6.10.9: ציר הערכים שומר על המינימום, המקסימום והכיוון שנקבעו בקובץ
   const axes=pie?'':`<c:catAx><c:axId val="500000001"/><c:scaling><c:orientation val="${m.catRev?'maxMin':'minMax'}"/></c:scaling><c:delete val="${m.catHide?1:0}"/><c:axPos val="${horiz?(m.valPos==='r'?'r':'l'):'b'}"/>${m.catFmt?`<c:numFmt formatCode="${esc(m.catFmt)}" sourceLinked="1"/>`:''}<c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/>${line}${txt}<c:crossAx val="500000002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>`
-    +`<c:valAx><c:axId val="500000002"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="${m.valHide?1:0}"/><c:axPos val="${horiz?'b':(m.valPos==='r'?'r':'l')}"/>${m.grid!==false?'<c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>':''}<c:numFmt formatCode="${esc(m.valFmt||'General')}" sourceLinked="${m.valFmt?0:1}"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>${txt}<c:crossAx val="500000001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>`;
+    +`<c:valAx><c:axId val="500000002"/><c:scaling><c:orientation val="${m.valRev?'maxMin':'minMax'}"/>${isFinite(m.max)&&m.max!==null?`<c:max val="${+m.max}"/>`:''}${isFinite(m.min)&&m.min!==null?`<c:min val="${+m.min}"/>`:''}</c:scaling><c:delete val="${m.valHide?1:0}"/><c:axPos val="${horiz?'b':(m.valPos==='r'?'r':'l')}"/>${m.grid!==false?'<c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>':''}<c:numFmt formatCode="${esc(m.valFmt||'General')}" sourceLinked="${m.valFmt?0:1}"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>${txt}<c:crossAx val="500000001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>`;
   const title=m.title?`<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1400" b="0"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:defRPr></a:pPr><a:r><a:rPr lang="he-IL" sz="1400" b="0"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:rPr><a:t>${esc(m.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`:'';
   const legend=m.legend?`<c:legend><c:legendPos val="${m.legend}"/><c:overlay val="0"/>${txt}</c:legend>`:'';
   return`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<c:chartSpace xmlns:c="${NC}" xmlns:a="${NA}" xmlns:r="${NR}"><c:date1904 val="0"/><c:lang val="he-IL"/><c:roundedCorners val="0"/>`
     +`<c:chart>${title}<c:autoTitleDeleted val="${m.title?0:1}"/><c:plotArea><c:layout/>${group}${axes}</c:plotArea>${legend}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>`
     +`<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr>`
     +`<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:endParaRPr lang="he-IL"/></a:p></c:txPr><c:printSettings><c:headerFooter/><c:pageMargins b="0.75" l="0.7" r="0.7" t="0.75" header="0.3" footer="0.3"/><c:pageSetup/></c:printSettings></c:chartSpace>`;
+}
+// 6.10.9: שינוי של הכותרת, המקרא או הערכים על התרשים בלבד נעשה בתוך ה-XML המקורי, וכל השאר (תרשים משולב, ציר משני,
+// קווי מגמה, עיצוב התוויות) נשאר כמו שהיה. p = {title?, legend?, labels?}; מחזיר null אם הקובץ לא נקרא
+function patchXml(text,p){
+  const d=xml(text);if(!d)return null;const chart=c1(d.documentElement,'chart');if(!chart)return null;
+  const mk=(name,attrs)=>{const e=d.createElementNS(NC,'c:'+name);for(const k in attrs||{})e.setAttribute(k,attrs[k]);return e;};
+  const frag=s=>d.importNode(xml(`<x xmlns:c="${NC}" xmlns:a="${NA}">${s}</x>`).documentElement.firstChild,true);
+  const setVal=(el,name,v)=>{let e=c1(el,name);if(!e){e=mk(name);el.appendChild(e);}e.setAttribute('val',v);};
+  if('title' in p){
+    let t=c1(chart,'title'),atd=c1(chart,'autoTitleDeleted');
+    if(!p.title){if(t)chart.removeChild(t);if(!atd){atd=mk('autoTitleDeleted');chart.insertBefore(atd,c1(chart,'pivotFmts')||c1(chart,'view3D')||c1(chart,'floor')||c1(chart,'sideWall')||c1(chart,'backWall')||c1(chart,'plotArea'));}atd.setAttribute('val','1');}
+    else{
+      const rich=t&&c1(c1(t,'tx'),'rich');const r=rich&&rich.getElementsByTagNameNS(NA,'r')[0];
+      if(r){// הטקסט נכנס לריצה הראשונה, עם העיצוב שלה; שאר הריצות והשורות יורדות
+        const ps=chs(rich,NA,'p');for(const q of ps.slice(1))rich.removeChild(q);
+        for(const x of [...ps[0].childNodes])if(x.nodeType===1&&x!==r&&(x.localName==='r'||x.localName==='fld'||x.localName==='br'))ps[0].removeChild(x);
+        let tt=chs(r,NA,'t')[0];if(!tt){tt=d.createElementNS(NA,'a:t');r.appendChild(tt);}tt.textContent=String(p.title);}
+      else{const tx=frag(`<c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="he-IL"/><a:t>${esc(p.title)}</a:t></a:r></a:p></c:rich></c:tx>`);
+        if(!t){t=frag('<c:title><c:overlay val="0"/></c:title>');chart.insertBefore(t,chart.firstChild);}
+        const old=c1(t,'tx');if(old)t.replaceChild(tx,old);else t.insertBefore(tx,t.firstChild);}
+      if(atd)atd.setAttribute('val','0');}
+  }
+  if('legend' in p){let lg=c1(chart,'legend');
+    if(!p.legend){if(lg)chart.removeChild(lg);}
+    else if(lg){let pos=c1(lg,'legendPos');if(!pos){pos=mk('legendPos');lg.insertBefore(pos,lg.firstChild);}pos.setAttribute('val',p.legend);}
+    else{lg=frag(`<c:legend><c:legendPos val="${esc(p.legend)}"/><c:overlay val="0"/></c:legend>`);const pa=c1(chart,'plotArea');chart.insertBefore(lg,pa?pa.nextSibling:null);}}
+  if('labels' in p){const pa=c1(chart,'plotArea');
+    for(const g of chs(pa,NC).filter(e=>KIND[e.localName])){
+      const gl=c1(g,'dLbls');if(gl&&!p.labels)g.removeChild(gl);
+      for(const s of chs(g,NC,'ser')){let dl=c1(s,'dLbls');
+        if(!p.labels){if(dl)s.removeChild(dl);continue;}
+        if(dl&&!c1(dl,'delete')&&c1(dl,'showVal')){setVal(dl,'showVal','1');continue;}
+        const nd=frag('<c:dLbls><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr><c:showLegendKey val="0"/><c:showVal val="1"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>');
+        if(dl)s.replaceChild(nd,dl);
+        else s.insertBefore(nd,chs(s,NC).find(e=>/^(trendline|errBars|cat|val|xVal|yVal|bubbleSize|smooth|shape|bubble3D|extLst)$/.test(e.localName))||null);}}}
+  return'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'+new XMLSerializer().serializeToString(d.documentElement);
 }
 // the anchor that places a chart over the cells
 function anchorXml(from,to,rid,id,name){
@@ -373,5 +411,5 @@ function anchorXml(from,to,rid,id,name){
 }
 
 window.XL_CHARTS={NS:{c:NC,a:NA,r:NR,xdr:NX,rel:NREL},RT_CHART,RT_DRAW,CT_CHART,CT_DRAW,EMU,
-  accents,parse,readSheet,svg,chartXml,anchorXml,data,splitRef,refText,fmtNum,autoColor,relsPath,resolve,rels};
+  accents,parse,readSheet,svg,chartXml,patchXml,anchorXml,data,splitRef,refText,fmtNum,autoColor,relsPath,resolve,rels};
 })();

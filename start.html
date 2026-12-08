@@ -397,6 +397,7 @@ footer nav{display:flex;flex-wrap:wrap;gap:8px 20px}
   if(!calm&&'IntersectionObserver' in window){
     new IntersectionObserver(function(es){es.forEach(function(e){
       if(!v.muted)return;
+      if(document.documentElement.classList.contains('a11y-motion')){v.pause();return;} // 6.10.9: "עצירת אנימציות" בתפריט הנגישות
       if(e.isIntersecting){var p=v.play();if(p&&p.catch)p.catch(function(){});}else v.pause();
     });},{threshold:.4}).observe(v);
   }
@@ -406,5 +407,6 @@ footer nav{display:flex;flex-wrap:wrap;gap:8px 20px}
   });
 })();
 </script>
+<script src="a11y.js" defer></script>
 </body>
 </html>

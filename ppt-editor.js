@@ -134,11 +134,36 @@ function writeOrder(files, order) {
   else { lst = pNew(d, 'sldIdLst'); const after = d.getElementsByTagNameNS(NS.p, 'sldMasterIdLst')[0]; after ? after.after(lst) : d.documentElement.prepend(lst); }
   let max = 255; for (const v of old.values()) max = Math.max(max, +v || 0);
   while (lst.firstChild) lst.firstChild.remove();
+  const sids = [];
   for (const t of order) {
     const rid = at(byTarget.get(t), 'Id');
-    const e = pNew(d, 'sldId', { id: old.get(rid) || ++max }); e.setAttributeNS(NS.r, 'r:id', rid); lst.append(e);
+    const e = pNew(d, 'sldId', { id: old.get(rid) || ++max }); e.setAttributeNS(NS.r, 'r:id', rid); lst.append(e); sids.push(String(at(e, 'id')));
   }
+  writeSections(d, sids);
   files.set(P, ser(d));
+}
+// 6.10.9: המקטעים (p14:sectionLst) הולכים עם השקפים: שקף שנמחק יוצא מהמקטע שלו, שקף חדש נכנס למקטע של השקף שלפניו,
+// וכל מקטע נשאר רצף אחד לפי סדר השקפים (אחרת PowerPoint מבקש לתקן את הקובץ)
+function writeSections(d, ids) {
+  const P14 = 'http://schemas.microsoft.com/office/powerpoint/2010/main';
+  const secs = [...d.getElementsByTagNameNS(P14, 'section')]; if (!secs.length) return;
+  const was = new Map(); secs.forEach((s, k) => { for (const e of s.getElementsByTagNameNS(P14, 'sldId')) was.set(e.getAttribute('id'), k); });
+  const s0 = ids.map(id => was.has(id) ? was.get(id) : -1);
+  // השקפים שנשארים במקטע שלהם: הרצף הארוך ביותר שהמקטעים בו לא יורדים; כל השאר מקבלים את המקטע של השקף שלפניהם
+  const L = s0.map(() => 0), prev = s0.map(() => -1); let best = -1;
+  for (let i = 0; i < s0.length; i++) { if (s0[i] < 0) continue; L[i] = 1;
+    for (let j = 0; j < i; j++) if (s0[j] >= 0 && s0[j] <= s0[i] && L[j] + 1 > L[i]) { L[i] = L[j] + 1; prev[i] = j; }
+    if (best < 0 || L[i] > L[best]) best = i; }
+  const keep = new Set(); for (let i = best; i >= 0; i = prev[i]) keep.add(i);
+  const sec = s0.map((v, i) => keep.has(i) ? v : -1);
+  for (let i = 0; i < sec.length; i++) if (sec[i] < 0 && i > 0) sec[i] = sec[i - 1];
+  for (let i = sec.length - 1; i >= 0; i--) if (sec[i] < 0) sec[i] = i + 1 < sec.length ? sec[i + 1] : 0;
+  secs.forEach((s, k) => {
+    let l = [...s.childNodes].find(n => n.nodeType === 1 && n.localName === 'sldIdLst');
+    if (!l) { l = d.createElementNS(P14, (s.prefix ? s.prefix + ':' : '') + 'sldIdLst'); s.insertBefore(l, s.firstChild); }
+    while (l.firstChild) l.firstChild.remove();
+    ids.forEach((id, i) => { if (sec[i] === k) { const e = d.createElementNS(P14, (s.prefix ? s.prefix + ':' : '') + 'sldId'); e.setAttribute('id', id); l.append(e); } });
+  });
 }
 function newSlidePath(files) { let n = 1; while (files.has(`ppt/slides/slide${n}.xml`)) n++; return `ppt/slides/slide${n}.xml`; }
 
@@ -2055,6 +2080,7 @@ const aiParas = n => [...n.getElementsByTagNameNS(NS.a, 'p')].map(p => [...p.get
 const aiDocOf = i => i === X.cur ? X.doc : parseXml(X.files.get(X.order[i]));
 function aiContext() {
   if (!X) return null; if (X.editing) exitEdit();
+  X.aiOrder = [...X.order];   // 6.10.9: מספרי השקפים בתשובה מתייחסים לסדר הזה, גם אחרי הוספה ומחיקה באותה בקשה
   const out = []; let total = 0;
   X.order.forEach((p, i) => {
     if (total > 50000) return;
@@ -2077,9 +2103,11 @@ function aiSlides(v) {
   if (v === undefined || v === null || v === 'current' || v === 'this') return [X.cur];
   if (v === 'all') return X.order.map((_, i) => i);
   if (v === 'last') return [n - 1];
+  // 6.10.9: מספר שקף = מקומו בסדר שהעוזר ראה; מכאן למקום שלו עכשיו (שקף שנמחק כבר לא נמצא)
+  const base = X.aiOrder || X.order, N = base.length, now = i => X.order.indexOf(base[i]);
   const list = Array.isArray(v) ? v : [v]; const out = [];
-  for (const x of list) { const m = /^(\d+)\s*[-–]\s*(\d+)$/.exec(String(x)); if (m) { for (let i = +m[1]; i <= +m[2]; i++) if (i >= 1 && i <= n) out.push(i - 1); } else if (+x >= 1 && +x <= n) out.push(+x - 1); }
-  return [...new Set(out)];
+  for (const x of list) { const m = /^(\d+)\s*[-–]\s*(\d+)$/.exec(String(x)); if (m) { for (let i = +m[1]; i <= Math.min(+m[2], N); i++) if (i >= 1) out.push(now(i - 1)); } else if (+x >= 1 && +x <= N) out.push(now(+x - 1)); }
+  return [...new Set(out)].filter(i => i >= 0);
 }
 function aiTargetsIn(doc, sel) {
   const all = aiShapes(doc);
@@ -2138,7 +2166,9 @@ function aiAddSlide(a, done) {
   const lays = layoutsOf(X, X.order[X.cur]);
   const want = AI_LAYOUT[String(a.layout || (a.bullets || a.body ? 'content' : a.subtitle ? 'title' : 'content')).toLowerCase().replace(/[\s_-]/g, '')] || 'obj';
   const L = (lays.find(l => l.type === want) || lays.find(l => l.type === 'obj') || lays[0] || {}).path || [...ctxOf(X, X.order[X.cur]).sR.values()].find(r => r.type === RT.layout).target;
-  const after = a.after === 'start' ? -1 : a.after !== undefined && a.after !== 'end' && isFinite(+a.after) ? Math.max(-1, Math.min(X.order.length - 1, +a.after - 1)) : a.position === 'next' ? X.cur : X.order.length - 1;
+  // 6.10.9: "אחרי שקף N" לפי הסדר שהעוזר ראה
+  const aN = a.after !== undefined && a.after !== 'end' && a.after !== 'start' && isFinite(+a.after) ? (+a.after < 1 ? -1 : (aiSlides(Math.min(+a.after, (X.aiOrder || X.order).length))[0] ?? X.order.length - 1)) : null;
+  const after = a.after === 'start' ? -1 : aN !== null ? Math.max(-1, Math.min(X.order.length - 1, aN)) : a.position === 'next' ? X.cur : X.order.length - 1;
   const p = addSlide(X, after, L); const i = X.order.indexOf(p);
   const doc = parseXml(X.files.get(p));
   const T = aiTargetsIn(doc, 'title')[0], S = aiTargetsIn(doc, 'subtitle')[0], B = aiTargetsIn(doc, 'body')[0];
@@ -2165,7 +2195,8 @@ function aiTableMirror(tbl) {
 }
 function aiApply(actions) {
   if (!X) throw new Error('העורך סגור'); if (X.editing) exitEdit();
-  const mark = { hi: X.hi, cur: X.cur }; let done = 0, skipped = 0; let goTo = null;
+  const mark = { hi: X.hi, cur: X.cur, h: X.hist[X.hi] }; let done = 0, skipped = 0; let goTo = null;   // 6.10.9: h = המצב שלפני העוזר עצמו, לא רק מקומו ברשימה
+  if (!X.aiOrder) X.aiOrder = [...X.order];
   X.files.set(X.order[X.cur], ser(X.doc));
   const touched = new Map(); // slide path -> doc
   const docFor = i => { const p = X.order[i]; if (!touched.has(p)) touched.set(p, parseXml(X.files.get(p))); return touched.get(p); };
@@ -2176,7 +2207,7 @@ function aiApply(actions) {
       if (op === 'addslide' || op === 'newslide') { flush(); const made = []; goTo = aiAddSlide(a, made); done++; }
       else if (op === 'deleteslide') { flush(); const sl = aiSlides(a.slide).sort((x, y) => y - x); for (const i of sl) if (X.order.length > 1) deleteSlide(X, i); sl.length ? done++ : skipped++; }
       else if (op === 'duplicateslide') { flush(); const sl = aiSlides(a.slide); if (sl[0] !== undefined) { const p = duplicateSlide(X, sl[0]); goTo = X.order.indexOf(p); done++; } else skipped++; }
-      else if (op === 'moveslide') { flush(); const f = +a.from - 1, t = Math.max(0, Math.min(X.order.length - 1, +a.to - 1)); if (X.order[f]) { const [p] = X.order.splice(f, 1); X.order.splice(t, 0, p); writeOrder(X.files, X.order); done++; } else skipped++; }
+      else if (op === 'moveslide') { flush(); const f = aiSlides(+a.from)[0] ?? -1, t = Math.max(0, Math.min(X.order.length - 1, +a.to - 1)); if (X.order[f]) { const [p] = X.order.splice(f, 1); X.order.splice(t, 0, p); writeOrder(X.files, X.order); done++; } else skipped++; }
       else if (op === 'text' || op === 'settext') { let k = 0; for (const i of aiSlides(a.slide)) { const d = docFor(i); let ts = aiTargetsIn(d, a.shape ?? 'title'); if (!ts.length && (a.shape === 'title' || a.shape === undefined)) ts = [addTextBox(d, { x: X.size.w * .06, y: X.size.h * .06, w: X.size.w * .88, h: 60 }, '')]; for (const n of ts.slice(0, 1)) if (aiSetText(n, a.paragraphs || a.bullets || a.text)) k++; } k ? done++ : skipped++; }
       else if (op === 'format' || op === 'style') { let k = 0; for (const i of aiSlides(a.slide)) { const d = docFor(i); for (const n of aiTargetsIn(d, a.shape ?? 'all')) if (aiFormat(n, a.style || a.format)) k++; } k ? done++ : skipped++; }
       else if (op === 'background') { const c = aiHex(a.color); if (c === undefined) { skipped++; continue; } for (const i of aiSlides(a.slide)) setBackground(docFor(i), c); done++; }
@@ -2184,6 +2215,8 @@ function aiApply(actions) {
       else if (op === 'addshape' || op === 'shape') { const prst = /^[a-zA-Z0-9]+$/.test(a.shape || '') ? a.shape : 'rect';
         for (const i of aiSlides(a.slide)) { const d = docFor(i); const n = addShapeXml(d, prst, pctBox(a, { x: 30, y: 35, w: 40, h: 30 })); const c = aiHex(a.color || a.fill); if (c !== undefined) setFill(n, c);
           if (a.text) { aiSetText(n, String(a.text).split('\n')); aiFormat(n, { color: a.textColor || 'FFFFFF', align: 'center', ...(a.style || {}) }); } } done++; }
+      // 6.10.9: הזזה ומחיקה רק של צורה שצוינה (בלי "shape" נמחקו כל הצורות בשקף)
+      else if ((op === 'move' || op === 'resize' || op === 'position' || op === 'delete' || op === 'deleteshape' || op === 'remove') && (a.shape === undefined || a.shape === null || a.shape === '')) skipped++;
       else if (op === 'move' || op === 'resize' || op === 'position') { let k = 0; for (const i of aiSlides(a.slide)) { const d = docFor(i); const ctx = ctxOf(X, X.order[i]);
           for (const n of aiTargetsIn(d, a.shape)) { const b = topBox(X, ctx, n); const cur = { x: b.x / X.size.w * 100, y: b.y / X.size.h * 100, w: b.w / X.size.w * 100, h: b.h / X.size.h * 100 }; setBox(n, ctx, pctBox(a, cur)); k++; } } k ? done++ : skipped++; }
       else if (op === 'delete' || op === 'deleteshape' || op === 'remove') { let k = 0; for (const i of aiSlides(a.slide)) for (const n of aiTargetsIn(docFor(i), a.shape)) { n.remove(); k++; } k ? done++ : skipped++; }
@@ -2197,13 +2230,16 @@ function aiApply(actions) {
   X.parts.clear(); X.parts.delete('ppt/presentation.xml');
   if (goTo !== null) X.cur = Math.max(0, Math.min(X.order.length - 1, goTo)); else X.cur = Math.min(X.cur, X.order.length - 1);
   X.doc = parseXml(X.files.get(X.order[X.cur])); X.sel = null;
-  pushHist(); renderThumbs(); renderStage(); markDirty();
+  pushHist(); renderThumbs(); renderStage(); markDirty(); X.aiOrder = null;
   q('peSlides').querySelectorAll('.pe-th').forEach(t => t.classList.toggle('on', +t.dataset.i === X.cur));
   return { done, skipped, mark };
 }
 function aiRevert(mark) {
-  if (!X || !mark || !X.hist[mark.hi]) return false; if (X.editing) exitEdit();
-  X.hi = mark.hi; restore(X.hist[mark.hi]); renderThumbs(); goSlide(Math.min(mark.cur, X.order.length - 1)); return true;
+  if (!X || !mark) return false; if (X.editing) exitEdit();
+  // 6.10.9: המצב שלפני העוזר נמצא לפי עצמו; אם נזרק מההיסטוריה (תקרה של 80 צעדים) אומרים זאת ולא "מבטלים" למצב אחר
+  const i = mark.h ? X.hist.indexOf(mark.h) : X.hist[mark.hi] ? mark.hi : -1;
+  if (i < 0) { setTimeout(() => X && X.opts.toast('אי אפשר לבטל את השינוי הזה: הוא כבר לא בהיסטוריית הביטול (היו אחריו הרבה שינויים). אפשר לסגור בלי לשמור'), 0); return false; }
+  X.hi = i; restore(X.hist[i]); renderThumbs(); goSlide(Math.min(mark.cur, X.order.length - 1)); return true;
 }
 async function shareFile(fmt) {
   if (!X) throw new Error('אין מצגת פתוחה');

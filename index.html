@@ -933,7 +933,7 @@ dialog.conv{width:min(560px,94vw)}
 .a11y-fab{left:14px!important;bottom:calc(14px + env(safe-area-inset-bottom,0px))!important;width:46px!important;height:46px!important;margin:0!important;opacity:.94}
 .a11y-fab:hover{opacity:1}
 .a11y-fab svg{width:26px!important;height:26px!important}
-body.ed-live .a11y-fab{bottom:calc(44px + env(safe-area-inset-bottom,0px))!important;width:40px!important;height:40px!important}
+body.ed-live .a11y-fab{bottom:calc(44px + env(safe-area-inset-bottom,0px))!important;width:44px!important;height:44px!important} /* 6.10.9: יעד מגע לפחות 44px */
 body.ed-live .a11y-fab svg{width:22px!important;height:22px!important}
 /* a side panel (assistant, translation) opens on the left: the button moves to the other corner, and on a phone above the panel */
 body:has(.tpanel:not(.hidden)) .a11y-fab{left:auto!important;right:14px!important}
@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.8">סימן</b><span class="ver">6.10.8</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.9">סימן</b><span class="ver">6.10.9</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -3209,8 +3209,8 @@ async function trLines(items,target,o={}){
     }
     return null;
   };
-  let err=await send(todo,25);
-  for(const size of [6,1]){
+  let err=await send(todo,o.pages?1:25); // 6.10.9: עמוד שלם נשלח לבד, בלי מספור, ושורותיו נשמרות
+  for(const size of o.pages?[1]:[6,1]){
     if(err||(o.stop&&o.stop()))break;
     const left=todo.filter(i=>!res[i]);if(!left.length)break;
     err=await send(left,size);
@@ -3267,7 +3267,7 @@ const TR_CACHE=new Map();
 async function callTranslate(text,target){
   // the sign-up is for סימן's own translation server; with your own Claude or Gemini key nothing goes through it
   if(window.cloudGate&&trST().provider==='builtin'&&!cloudGate('tr'))throw new Error(CLOUD_REG_MSG);
-  const ck=target+'\u0001'+JSON.stringify(trPrefs())+'\u0001'+text;
+  const st=trST();const ck=st.provider+'\u0001'+st.model+'\u0001'+target+'\u0001'+JSON.stringify(trPrefs())+'\u0001'+text; // 6.10.9: גם השירות והמודל במפתח (גלישה לחינמי נשמרת כחינמי)
   if(TR_CACHE.has(ck))return{...TR_CACHE.get(ck)};
   const mk=trMask(text);text=mk.text;
   const r0=await callTranslate0(text,target);
@@ -3805,8 +3805,12 @@ async function docxParas(zip){
     parts.push({path,dom});
     for(const p of dom.getElementsByTagNameNS(W_NS,'p')){
       if(wUp(p,'Fallback'))continue; // the old-Word copy of a text box; Word shows the other one
-      const ts=[...p.getElementsByTagNameNS(W_NS,'t')].filter(t=>wUp(t,'p')===p&&!wUp(t,'Fallback'));
-      if(ts.length)paras.push({dom,p,ts,text:ts.map(t=>t.textContent).join('')});
+      // 6.10.9: מעבר שורה / טאב בתוך הפסקה מפצל אותה לחלקים (כמו ב-office-translate.js), כדי שהטקסט לא יידבק
+      // והתרגום של כל חלק ייכתב לפני המעבר שלו ולא כולו לפני המעבר הראשון
+      const els=[...p.getElementsByTagNameNS(W_NS,'*')].filter(t=>(t.localName==='t'||(/^(br|cr|tab)$/.test(t.localName)&&t.parentNode.localName==='r'))&&wUp(t,'p')===p&&!wUp(t,'Fallback'));
+      let ts=[];const flush=()=>{if(ts.length)paras.push({dom,p,ts,text:ts.map(t=>t.textContent).join('')});ts=[];};
+      for(const t of els){if(t.localName==='t')ts.push(t);else flush();}
+      flush();
     }
   }
   return{parts,paras};
@@ -3936,8 +3940,13 @@ async function exportTranslationPdf(){
   try{
     const{PDFDocument}=PDFLib;const doc=await PDFDocument.create();doc.registerFontkit(fontkit);
     // Russian and Arabic need a font that has their letters (Rubik); the others keep Alef
-    const fk=(TR_LANG[TR.target]&&TR_LANG[TR.target].font)||'alef';
-    const font=await doc.embedFont(await fontBytes(fk,false),{subset:true});
+    let fk=(TR_LANG[TR.target]&&TR_LANG[TR.target].font)||'alef';
+    let font=await doc.embedFont(await fontBytes(fk,false),{subset:true});
+    // 6.10.9: כמו fitFont ב-buildPdf: אותיות שאין ב-Alef (קירילית/ערבית בטקסט או בשם הקובץ) -> rubik
+    if(fk!=='rubik')try{const has=new Set(font.getCharacterSet());
+      const miss=[...new Set(list.map(p=>p.text).join('')+S.name)].filter(c=>!/[\s\p{Cf}]/u.test(c)&&!has.has(c.codePointAt(0)));
+      if(miss.length){const rb=await doc.embedFont(await fontBytes('rubik',false),{subset:true});const hr=new Set(rb.getCharacterSet());
+        if(miss.some(c=>hr.has(c.codePointAt(0)))){fk='rubik';font=rb;}}}catch(e){console.warn('font check',e);}
     const bold=FMT.head?await doc.embedFont(await fontBytes(fk,true),{subset:true}):font;
     const W=595.28,H=841.89,M=56,maxW=W-2*M;
     const forcedAll=FMT.dir==='rtl'?'R':FMT.dir==='ltr'?'L':null;let forced=forcedAll;
@@ -4001,7 +4010,8 @@ function zip(files){ // [{name, data:Uint8Array}] stored (no compression)
   const all=[...parts,...central,new Uint8Array(e.buffer)];const out=new Uint8Array(all.reduce((t,a)=>t+a.length,0));let p=0;for(const a of all){out.set(a,p);p+=a.length;}
   return out;
 }
-const xe=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const xe=t=>t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/&/g,'&amp;') // 6.10.9: תווי בקרה אסורים ב-XML (Word מסרב לקובץ)
+.replace(/</g,'&lt;').replace(/>/g,'&gt;');
 function docxRuns(text,size,bold,color){
   // split into Hebrew / non-Hebrew runs (logical order); Word does the bidi itself
   const segs=[];for(const c of text){const r=RE_R.test(c)?'R':RE_LL.test(c)?'L':null;const last=segs[segs.length-1];
@@ -4681,6 +4691,8 @@ async function openLegacyDoc(file){
     await loadEditLibs('docx');
     if(!window.XLSX||!XLSX.CFB)await loadScript('xlsx.mini.min.js');
     const conv=await OFFICE_EDIT.docToDocx(new Uint8Array(await file.arrayBuffer()));
+    // 6.10.9: הערות שוליים או תיבות טקסט שלא נכנסו להמרה - הודעה אחרי ההודעה הראשית
+    if(conv.notes&&conv.notes.lost)setTimeout(()=>toast('שימו לב: בקובץ יש הערות שוליים או תיבות טקסט שלא נכנסו להמרה'),4000);
     busy(false);const mode=await askDocMode(file.name,'docx');if(!mode)return;
     if(mode==='edit'){await openWordEditor(conv.bytes,file.name.replace(/\.doc$/i,'')+'.docx');toast(conv.formatted?'קובץ DOC ישן: נפתח עם העיצוב, הטבלאות והתמונות שלו. בשמירה נוצר קובץ Word חדש (DOCX)':'קובץ DOC ישן: נפתחו הטקסט והטבלאות, בלי העיצוב והתמונות של המקור');return;}
     busy(true,'מכין את הקובץ לסימון…');
@@ -4728,6 +4740,7 @@ async function openOffice(file,handle,opt){
         busy(false);setDirty(false);showOfficeView(false);
         await openFile(new File([r.pdf],base+'.pdf',{type:'application/pdf'}));
         if(S.office)toast(res.changed?'הקובץ היה פגום ותוקן. אפשר לסמן, לחתום ולשתף':`ה-${OF_LABEL[res.kind]} נפתח לסימון וחתימה. בשמירה בוחרים PDF או ${OF_LABEL[res.kind]}`);
+        if(S.office&&r.map&&r.map.truncated)setTimeout(()=>toast('הגיליון גדול מדי: רק חלקו מוצג לסימון'),4000); // 6.10.9
         return;
       }catch(e){console.warn('office render',e);S.pendingOffice=null;}
     }
@@ -5528,19 +5541,22 @@ $('saveSelBtn').onclick=()=>exportPages([...S.sel].sort((a,b)=>a-b),'one');
 $('splitSelBtn').onclick=()=>openSplit([...S.sel].sort((a,b)=>a-b));
 
 /* ---------- print: the document as it will be saved, page by page ---------- */
+const printURLs=[]; // 6.10.9: כתובות התמונות להדפסה, משוחררות אחרי ההדפסה
 async function printDoc(){
   if(!S.doc)return;
   busy(true,'מכין להדפסה…');
-  const area=$('printArea');area.innerHTML='';
+  const area=$('printArea');area.innerHTML='';printURLs.splice(0).forEach(u=>URL.revokeObjectURL(u));
   try{
     const bytes=await buildPdf();const d=await pdfjs.getDocument({data:bytes,isEvalSupported:false}).promise;
     for(let i=1;i<=d.numPages;i++){
       $('busyMsg').textContent=`מכין להדפסה… עמוד ${i} מתוך ${d.numPages}`;
-      const pg=await d.getPage(i);const vp=pg.getViewport({scale:2.5});
+      // 6.10.9: מסמך ארוך מצויר ברזולוציה נמוכה יותר (1.5 = כ-108dpi), והתמונה היא Blob ולא dataURL כבד
+      const pg=await d.getPage(i);const vp=pg.getViewport({scale:d.numPages>20?1.5:2.5});
       const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
       const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
-      await pg.render({canvasContext:ctx,viewport:vp}).promise;
-      const img=new Image();img.src=c.toDataURL('image/png');img.alt='';
+      await pg.render({canvasContext:ctx,viewport:vp}).promise;pg.cleanup();
+      const blob=await new Promise(r=>c.toBlob(r,'image/png'));c.width=c.height=0;
+      const img=new Image();img.alt='';if(blob){const u=URL.createObjectURL(blob);printURLs.push(u);img.src=u;}
       const div=document.createElement('div');div.className='pp';div.append(img);area.append(div);
       await new Promise(r=>img.decode?img.decode().then(r,r):(img.onload=r));
     }
@@ -5578,7 +5594,7 @@ addEventListener('beforeprint',()=>{
   if(missing)printFallback='missing';
 });
 addEventListener('afterprint',()=>{
-  $('printArea').innerHTML='';
+  $('printArea').innerHTML='';printURLs.splice(0).forEach(u=>URL.revokeObjectURL(u)); // 6.10.9
   if(printFallback==='missing')toast('חלק מהעמודים לא הודפסו. כדי להדפיס את כל המסמך לוחצים על "הדפסה" בסימן (או Ctrl+P)');
   printFallback=false;
 });
@@ -5909,7 +5925,7 @@ window.SIMAN_SHARE_EDITOR=function(kind,focusKey){
 };
 function prepShare(focusKey){
   const d=$('shareDlg');SH.waFallback=false;
-  SH.file=null;shareHints();
+  SH.file=null;SH.failed=null;shareHints(); // 6.10.9
   fillShareName();
   d.classList.add('wait');shStatus('מכין את הקובץ…');
   const make=SH.ext?SH.ext.api.share.file(SH.fmt).then(f=>{SH.msgs=[];return new File([f],fileName(),{type:f.type});})
@@ -5930,7 +5946,8 @@ function prepShare(focusKey){
         .catch(e=>console.warn('pdf alt',e));
     }
     shareHints();
-  }).catch(e=>{console.error(e);shStatus('הכנת הקובץ נכשלה: '+(e.message||e));});
+  }).catch(e=>{console.error(e);if(SH.job!==job)return; // 6.10.9: כישלון של הכנה ישנה לא דורס הכנה חדשה
+    SH.failed=e.message||String(e);d.classList.remove('wait');shStatus('הכנת הקובץ נכשלה: '+SH.failed+'. לחיצה על אחת האפשרויות תנסה שוב');});
 }
 // the file the device's share menu will take: the file itself, or its PDF version on a phone that refuses Word / Excel / PowerPoint
 function shareableFile(){const f=SH.file;if(!f)return null;if(canShareFile(f)||!SH.pdfAlt)return f;SH.altUsed=true;return SH.pdfAlt;}
@@ -6240,6 +6257,7 @@ function waPhoneChoice(f,err){
 function done(msg){$('shareDlg').close();if(SH.altUsed){msg=(msg?msg+'. ':'')+'נשלחה גרסת PDF של הקובץ, כי הטלפון משתף רק PDF';SH.altUsed=false;}if(msg)toast(msg);}
 document.querySelectorAll('.sh[data-share]').forEach(b=>b.addEventListener('click',async()=>{
   const k=b.dataset.share;
+  if(SH.failed){prepShare(k);return;} // 6.10.9: ההודעה על הכישלון כבר מוצגת; לחיצה מכינה את הקובץ שוב
   if(!SH.file){shStatus('עוד רגע, הקובץ בהכנה…');return;}
   SH.altUsed=false;
   const viaMenu=['whatsapp','mail','me','airdrop','quick','more'].includes(k);

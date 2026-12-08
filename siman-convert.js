@@ -63,7 +63,9 @@ async function collect(idx, opt, report, cancelled) {
       report({ phase: 'read', n, total: idx.length, page: i });
       const page = await d.getPage(i + 1); const P = { i: i + 1, page };
       const src = S.pages[i]; let ocr = !!(src && src.ocr);
-      const orig = await renderTo(page, 2);
+      // 6.10.9: דף ענק (A0/A1) מצויר בקנה מידה קטן יותר, כדי לא לעבור את גבול הקנבס באייפון
+      const v1 = page.getViewport({ scale: 1 }), sc = Math.min(2, Math.sqrt(12e6 / (v1.width * v1.height)));
+      const orig = await renderTo(page, sc);
       P.rc = { vp: orig.vp, w: orig.c.width, data: orig.c.getContext('2d').getImageData(0, 0, orig.c.width, orig.c.height).data };
       let lines = ocr ? src.lines : await pageLines(P);
       const tilted = !lines && !!P.tilted;
@@ -89,7 +91,7 @@ async function collect(idx, opt, report, cancelled) {
         }
       }
       const view = page.view;
-      const pg = { idx: i, w: view[2] - view[0], h: view[3] - view[1], ox: view[0], oy: view[1], blocks, ocr, tilted, vp: orig.vp, W: orig.c.width, H: orig.c.height };
+      const pg = { idx: i, w: view[2] - view[0], h: view[3] - view[1], ox: view[0], oy: view[1], blocks, ocr, tilted, vp: orig.vp, W: orig.c.width, H: orig.c.height, sc };
       pg.origBlob = await canvasBlob(orig.c, 'image/jpeg', .9);
       // a small picture for the comparison screen and the progress grid
       const k = Math.min(1, 700 / orig.c.width), sm = document.createElement('canvas'); sm.width = Math.round(orig.c.width * k); sm.height = Math.round(orig.c.height * k);
@@ -111,18 +113,25 @@ async function collect(idx, opt, report, cancelled) {
       for (const [n, pg] of pages.entries()) {
         if (cancelled()) throw new Cancelled();
         report({ phase: 'shape', n, total: pages.length, page: pg.idx });
-        const r = await renderTo(await dc.getPage(pg.idx + 1), 2); const bc = r.c, bctx = bc.getContext('2d');
+        const r = await renderTo(await dc.getPage(pg.idx + 1), pg.sc); const bc = r.c, bctx = bc.getContext('2d');
         const oc = await blobCanvas(pg.origBlob);
         if (pg.ocr) for (const b of pg.blocks) for (const l of b.lines) { // a scan: paint over the words
           const [a, c] = r.vp.convertToViewportPoint(l.x0, l.y1), [e, f] = r.vp.convertToViewportPoint(l.x1, l.y0); bctx.fillStyle = b.bg; bctx.fillRect(Math.min(a, e) - 2, Math.min(c, f) - 2, Math.abs(e - a) + 4, Math.abs(f - c) + 4);
         }
         // text that is not really drawn (copies hidden behind pictures) must not come out
         const octx = oc.getContext('2d');
+        // 6.10.9: שתי התמונות נקראות פעם אחת, לא בכל שורה (קריאה לכל שורה הייתה איטית מאוד)
+        let FA = null, FB = null; const BW = bc.width, OW = oc.width;
         if (!pg.ocr) for (const b of pg.blocks) for (const l of b.lines) {
+          if (!FA) { FA = octx.getImageData(0, 0, OW, oc.height).data; FB = bctx.getImageData(0, 0, BW, bc.height).data; }
           const [a, c] = r.vp.convertToViewportPoint(l.x0, l.y1), [e, f] = r.vp.convertToViewportPoint(l.x1, l.y0);
           const X = Math.max(0, Math.floor(Math.min(a, e))), Y = Math.max(0, Math.floor(Math.min(c, f))), W = Math.max(1, Math.min(bc.width - X, Math.ceil(Math.abs(e - a)))), H = Math.max(1, Math.min(bc.height - Y, Math.ceil(Math.abs(f - c))));
-          const A = octx.getImageData(X, Y, W, H).data, B = bctx.getImageData(X, Y, W, H).data; let ch = 0;
-          for (let k = 0; k < A.length; k += 4) if (Math.abs(A[k] - B[k]) + Math.abs(A[k + 1] - B[k + 1]) + Math.abs(A[k + 2] - B[k + 2]) > 60) ch++;
+          let ch = 0;
+          for (let y = Y; y < Y + H; y++) for (let x = X; x < X + W; x++) {
+            const i = (y * OW + x) * 4, j = (y * BW + x) * 4;
+            if (x >= OW || y >= oc.height) { if (FB[j] + FB[j + 1] + FB[j + 2] > 60) ch++; continue; }   // מחוץ לתמונה המקורית: שחור שקוף, כמו getImageData
+            if (Math.abs(FA[i] - FB[j]) + Math.abs(FA[i + 1] - FB[j + 1]) + Math.abs(FA[i + 2] - FB[j + 2]) > 60) ch++;
+          }
           l.hidden = ch < W * H * .004;
         }
         await shapes(pg, bc, oc);
@@ -1057,7 +1066,9 @@ async function runWord(idx) {
     else if (e.phase === 'build') setPct(96, 'בונה את קובץ ה-Word…', '');
   };
   try {
-    state = await convertWord(idx, st.opt, report, () => me.stop);
+    const got = await convertWord(idx, st.opt, report, () => me.stop);
+    if (me !== job) return;   // 6.10.9: המרה ישנה שהסתיימה לא דורסת המרה חדשה
+    state = got;
     const part = idx.length === S.pages.length ? '' : ` - ${idx.length === 1 ? 'עמוד' : 'עמודים'} ${rangeLabel(idx)}`;
     state.name = `${(S.name || 'מסמך').replace(/\.pdf$/i, '')}${part}.docx`; state.idx = idx;
     await rebuild(true);
@@ -1067,6 +1078,7 @@ async function runWord(idx) {
     const secs = Math.round((Date.now() - t0) / 1000); ui.q('cvxName').textContent = `${state.name.replace(/\.docx$/i, '')} · מוכן תוך ${secs} שניות`;
   } catch (e) {
     me.done = true;
+    if (me !== job) return;   // 6.10.9: שגיאה או עצירה של המרה ישנה לא מחליפה את המסך של ההמרה החדשה
     if (e && e.cancelled) { show('pick'); ui.q('cvxMsg').textContent = 'ההמרה נעצרה.'; return; }
     console.error(e); show('pick'); ui.q('cvxMsg').textContent = 'ההמרה נכשלה: ' + (e && e.message ? e.message : String(e)) + '. שלחו לי צילום של ההודעה הזו';
   }

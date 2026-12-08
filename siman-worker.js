@@ -1,5 +1,6 @@
 // סימן — Worker שמגיש את האתר מכתובת Cloudflare, בלי לחשוף את GitHub
 // כתובת: https://siman.siman-app.workers.dev
+// 6.10.9: הקובץ הזה הוא עותק בלבד. הקוד החי מתעדכן בנפרד ב-Cloudflare (Worker בשם siman), לא מ-GitHub
 const ORIGIN = "https://lial-apps.github.io/siman";
 
 const NOT_FOUND = `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8">
@@ -10,6 +11,14 @@ h1{font-size:56px;margin:0 0 8px}h1 span{background:linear-gradient(transparent 
 p{color:#5d6782;font-size:18px}a{display:inline-block;margin-top:14px;background:#ffd93d;color:#16213b;
 text-decoration:none;font-weight:700;padding:14px 28px;border-radius:14px}</style></head>
 <body><div><h1><span>סימן</span></h1><p>הדף שחיפשתם לא נמצא.</p><a href="/">לפתיחת סימן</a></div></body></html>`;
+
+// 6.10.9: כותרות אבטחה לדפים ולקבצי JS. בלי script-src (היה שובר את האתר)
+const SECURITY = {
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "X-Frame-Options": "SAMEORIGIN",
+  "Content-Security-Policy": "frame-ancestors 'self'",
+};
 
 export default {
   async fetch(request) {
@@ -38,7 +47,7 @@ export default {
     if (res.status === 404) {
       return new Response(NOT_FOUND, {
         status: 404,
-        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", ...SECURITY },
       });
     }
 
@@ -56,6 +65,11 @@ export default {
     // sw.js ו-manifest תמיד טריים, כדי שעדכונים יגיעו מהר
     if (/\/(sw\.js|manifest\.webmanifest|index\.html|install\.html)?$/.test(path)) {
       headers.set("Cache-Control", "no-cache");
+    }
+
+    // 6.10.9: כותרות אבטחה רק ל-HTML ול-JS
+    if (/text\/html|javascript/i.test(headers.get("Content-Type") || "")) {
+      for (const [k, v] of Object.entries(SECURITY)) headers.set(k, v);
     }
 
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
