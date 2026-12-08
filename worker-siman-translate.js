@@ -8,12 +8,14 @@
 //   Variable name: TR_LIMIT · Namespace ID: 1001 · Limit: 8 · Period: 60
 //   מגבלת הבקשות נשמרת אז ברשת של Cloudflare ולא רק בזיכרון של מופע אחד, ולכן אי אפשר לעקוף אותה.
 //   בלי ה-binding השרת ממשיך לעבוד עם המגבלה הפנימית כמו קודם.
+//   6.10.7: ה-binding סופר עכשיו לכל מכשיר (לפי ה-pass); התקרה לכתובת IP (40 בדקה) נספרת בזיכרון בלבד.
 // כתובות מורשות: GitHub, קישור ההתקנה (siman.siman-app.workers.dev), ובדיקה מקומית.
 
 const ALLOWED_ORIGINS = ['https://lial-apps.github.io', 'https://siman.siman-app.workers.dev', 'http://localhost:8765'];
 const MAX_CHARS = 12000;          // עמוד ארוך במיוחד
 const MAX_IMAGE = 3_000_000;      // תמונת עמוד (base64)
-const PER_IP_PER_MINUTE = 8;      // הגנה בסיסית מניצול
+const PER_IP_PER_MINUTE = 8;      // הגנה בסיסית מניצול (6.10.7: לכל מכשיר; לכתובת רק כשאין pass)
+const PER_IP_CAP = 40;            // 6.10.7: תקרה לכתובת IP בדקה, כשיש pass (רשת משותפת)
 
 const hits = new Map(); // מונה בקשות לכל כתובת IP (לכל מופע של השרת)
 
@@ -31,6 +33,7 @@ const json = (obj, status, headers) =>
   new Response(JSON.stringify(obj), { status, headers: { ...headers, 'content-type': 'application/json; charset=utf-8' } });
 
 // ===================================================================================================
+// 6.10.7: שינוי בבלוק הזה — לשנות אותו גם בשני העותקים האחרים: siman-ai.js, worker-siman-voice.js, worker-siman-translate.js
 // 6.4 GUARD — who may use the Gemini key, and how much. The same block is in siman-ai, siman-voice and
 // siman-translate. The "Origin" check alone can be faked by any script, so:
 //  1. a pass: the app proves once that a person is using it (Cloudflare Turnstile, free and invisible), and
@@ -148,17 +151,15 @@ async function givePass(req, env) {
   if (c && lp && c.n[0] > lp) return guardFail(429, 'PASSDAY', PASS_MSG);
   return { status: 200, body: await makePass(env, dev) };
 }
-// how many units a request costs (a careful reading of a page asks Gemini two or three times)
-const WEIGHT = { scanAccurate: 2, lines: 1, table: 2, tableCheck: 0, linesCheck: 0, corners: 0, orient: 0 };
 // ======================================== end of the guard ========================================
 
-function tooManyLocal(ip) {
+function tooManyLocal(ip, max = PER_IP_PER_MINUTE) {
   const now = Date.now();
   const list = (hits.get(ip) || []).filter(t => now - t < 60000);
   list.push(now);
   hits.set(ip, list);
   if (hits.size > 5000) hits.clear();
-  return list.length > PER_IP_PER_MINUTE;
+  return list.length > max;
 }
 // the shared limit (Rate limiter binding) when it is set up, otherwise the local one
 async function tooMany(env, ip) {
@@ -231,7 +232,11 @@ export default {
     if (!env.GEMINI_KEY) return json({ error: { message: 'השרת לא הוגדר: חסר GEMINI_KEY' } }, 500, h);
 
     const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-    if (await tooMany(env, ip)) return json({ error: { message: 'Too many requests', details: [{ retryDelay: '20s' }] } }, 429, h);
+    // 6.10.7: 8 בדקה לכל מכשיר (לפי ה-pass), ולכתובת IP תקרה גבוהה יותר (40) — מסמך של 20 עמודים
+    // ברשת משותפת (בית ספר, סלולר) נחסם קודם. בלי pass: 8 לכתובת, כמו קודם.
+    const dev = env.PASS_SECRET ? await readPass(env, request.headers.get('x-siman-pass')) : null;
+    const limited = dev ? (await tooMany(env, 'd:' + dev)) || tooManyLocal('i:' + ip, PER_IP_CAP) : await tooMany(env, ip);
+    if (limited) return json({ error: { message: 'Too many requests', details: [{ retryDelay: '20s' }] } }, 429, h);
 
     let body;
     try { body = await request.json(); } catch { return json({ error: { message: 'Bad JSON' } }, 400, h); }
@@ -239,7 +244,11 @@ export default {
     const gd = await guard(request, env, 1);
     if (!gd.ok) return json(gd.body, gd.status, h);
     env = gd.env;
-    if (body.mode === 'layout') return layout(body, env, h);
+    if (body.mode === 'layout') {
+      const lr = await layout(body, env, h);
+      if (lr.status !== 200 && gd.refund) await gd.refund();   // 6.10.7: בקשה שנכשלה לא נספרת (כמו ב-siman-ai)
+      return lr;
+    }
     const text = typeof body.text === 'string' ? body.text : '';
     const target = body.target === 'en' ? 'en' : 'he';
     if (!text.trim()) return json({ error: { message: 'Empty text' } }, 400, h);
@@ -255,6 +264,7 @@ export default {
         generationConfig: { temperature: 0.2, maxOutputTokens: 16384 }
       })
     });
+    if (res.status !== 200 && gd.refund) await gd.refund();   // 6.10.7: בקשה שנכשלה לא נספרת (כמו ב-siman-ai)
     // Gemini's answer (or its error, with the same status) goes back unchanged
     return new Response(await res.text(), { status: res.status, headers: { ...h, 'content-type': 'application/json; charset=utf-8' } });
   }

@@ -1,11 +1,10 @@
 /* =====================================================================
    סימן 4.9.1 — לוח ניהול בתוך האפליקציה
-   מופיע רק כשהמייל בהגדרות הוא מייל של מנהל.
+   6.10.7: מופיע כשהשרת סימן את החשבון כמנהל, כשיש במכשיר מפתח ניהול, או בכתובת עם #admin.
    הנתונים עצמם מוגנים במפתח הניהול (ADMIN_KEY) בשרת: מזינים אותו פעם אחת
    במכשיר, והוא נשמר רק במכשיר הזה.
    ===================================================================== */
 (function () {
-  const ADMIN_EMAILS = ['lioralmo1@gmail.com'];
   const API = 'https://siman-register.siman-app.workers.dev/admin';
   const KEY_STORE = 'siman.adminKey';
   const REFRESH_MS = 60000;
@@ -15,7 +14,12 @@
   const getKey = () => { try { return localStorage.getItem(KEY_STORE) || ''; } catch (_) { return ''; } };
   const setKey = (k) => { try { k ? localStorage.setItem(KEY_STORE, k) : localStorage.removeItem(KEY_STORE); } catch (_) {} };
   const userMail = () => { try { return String((typeof USER !== 'undefined' && USER && USER.mail) || '').trim().toLowerCase(); } catch (_) { return ''; } };
-  const isAdmin = () => ADMIN_EMAILS.includes(userMail());
+  // 6.10.7: בלי מייל קבוע בקוד. מנהל = השרת סימן את החשבון כ-admin, או שיש במכשיר מפתח ניהול,
+  // או שהכתובת מסתיימת ב-#admin (כדי לפתוח את הלוח במכשיר חדש ולהזין את המפתח)
+  const isAdmin = () => {
+    try { if ((JSON.parse(localStorage.getItem('siman.trial') || 'null') || {}).plan === 'admin') return true; } catch (_) {}
+    return !!getKey() || location.hash === '#admin';
+  };
 
   const FEAT = {
     translate: 'תרגום', translate_open: 'פתיחת תרגום', ocr: 'זיהוי טקסט', ocr_all: 'זיהוי טקסט לכל המסמך',
@@ -107,13 +111,7 @@
     topBtn.classList.toggle('hidden', !a);
     setPanelBtn.classList.toggle('hidden', !a);
   };
-  // חשבון המנהל מוצג כחשבון מנהל גם לפני בדיקת הסטטוס היומית מהשרת
-  function markAdminPlan() {
-    if (!isAdmin()) return;
-    try { const t = JSON.parse(localStorage.getItem('siman.trial') || 'null'); if (!t || t.plan !== 'admin') localStorage.setItem('siman.trial', JSON.stringify({ ...(t || {}), plan: 'admin' })); } catch (_) {}
-  }
-  const _sync = syncButtons;
-  syncButtons = function () { _sync(); markAdminPlan(); };
+  // 6.10.7: markAdminPlan הוסר — התוכנית "admin" מגיעה רק מהשרת (ADMIN_MAILS ב-siman-register)
   syncButtons();
   setInterval(() => { if (!document.hidden) syncButtons(); }, 2000);
   document.addEventListener('click', () => setTimeout(syncButtons, 300), true);
@@ -171,14 +169,34 @@
     setTimeout(() => el('admKey') && el('admKey').focus(), 50);
   }
 
+  // 6.10.7: הסיכום שהשרת חישב פעם — מחושב כאן, מכל העמודים יחד
+  function statsOf(users) {
+    const tot = {}, who = {};
+    for (const v of users) for (const [k, n] of Object.entries(v.usage || {})) { tot[k] = (tot[k] || 0) + n; who[k] = (who[k] || 0) + 1; }
+    const features = Object.keys(tot).sort((a, b) => tot[b] - tot[a]).map((k) => [k, tot[k], who[k]]);
+    const active7 = users.filter((u) => u.last && Date.now() - new Date(u.last) < 7 * 864e5).length;
+    return { features, registered: users.length, active7 };
+  }
+  let loading = false;
   async function load(silent) {
     const key = getKey(); if (!key) return showLogin('');
+    if (loading) return;                       // 6.10.7: טעינה אחת בכל פעם (הרענון כל דקה לא נערם)
+    loading = true;
     if (!silent) el('admUpd').textContent = 'טוען…';
     try {
-      const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ key }), cache: 'no-store' });
-      if (r.status === 403) { setKey(''); data = null; return showLogin('המפתח לא נכון. נסו שוב.'); }
-      if (!r.ok) throw new Error('השרת החזיר שגיאה ' + r.status + (r.status === 404 ? ' (הכתובת ‎/admin לא קיימת ב־worker)' : ''));
-      data = await r.json();
+      // 6.10.7: השרת מחזיר עמודים של 300 משתמשים; ממשיכים עם cursor עד שהוא null
+      const users = []; let cursor = null, at = '';
+      do {
+        const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ key, cursor }), cache: 'no-store' });
+        if (r.status === 403) { setKey(''); data = null; return showLogin('המפתח לא נכון. נסו שוב.'); }
+        if (r.status === 429) { data = null; return showLogin('יותר מדי ניסיונות שגויים. אפשר לנסות שוב בעוד שעה.'); }
+        if (!r.ok) throw new Error('השרת החזיר שגיאה ' + r.status + (r.status === 404 ? ' (הכתובת ‎/admin לא קיימת ב־worker)' : ''));
+        const page = await r.json();
+        users.push(...(page.users || []));
+        at = page.at || at;
+        cursor = page.cursor || null;
+      } while (cursor);
+      data = { users, stats: statsOf(users), at };
       el('admDot').classList.add('on');
       el('admUpd').textContent = 'עודכן ' + new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
       render();
@@ -192,7 +210,7 @@
         el('admRetry').onclick = () => load();
         el('admNewKey').onclick = () => { setKey(''); showLogin(''); };
       } else el('admUpd').textContent = 'החיבור נכשל · מנסה שוב';
-    }
+    } finally { loading = false; }
   }
 
   const DAY = 864e5;

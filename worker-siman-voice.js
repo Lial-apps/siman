@@ -37,6 +37,7 @@ const json = (obj, status, origin) => new Response(JSON.stringify(obj), { status
 const fail = (msg, status, origin) => json({ error: { message: msg } }, status, origin);
 
 // ===================================================================================================
+// 6.10.7: שינוי בבלוק הזה — לשנות אותו גם בשני העותקים האחרים: siman-ai.js, worker-siman-voice.js, worker-siman-translate.js
 // 6.4 GUARD — who may use the Gemini key, and how much. The same block is in siman-ai, siman-voice and
 // siman-translate. The "Origin" check alone can be faked by any script, so:
 //  1. a pass: the app proves once that a person is using it (Cloudflare Turnstile, free and invisible), and
@@ -154,8 +155,6 @@ async function givePass(req, env) {
   if (c && lp && c.n[0] > lp) return guardFail(429, 'PASSDAY', PASS_MSG);
   return { status: 200, body: await makePass(env, dev) };
 }
-// how many units a request costs (a careful reading of a page asks Gemini two or three times)
-const WEIGHT = { scanAccurate: 2, lines: 1, table: 2, tableCheck: 0, linesCheck: 0, corners: 0, orient: 0 };
 // ======================================== end of the guard ========================================
 
 export default {
@@ -191,6 +190,8 @@ export default {
       let out;
       try { out = await jobs[op](body, env); }
       catch (e) { out = { error: { message: String(e && e.message || e), status: e && e.status || 502 } }; }
+      // 6.10.7: בקשה שנכשלה לא נספרת (כמו ב-siman-ai) — חוץ מחריגת זמן, שבה Gemini כבר עבד
+      if (out && out.error && !/took too long/.test(out.error.message) && gd.refund) await gd.refund();
       clearInterval(ping);
       try { await w.write(enc.encode(JSON.stringify(out))); await w.close(); } catch (_) {}
     })());

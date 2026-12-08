@@ -20,7 +20,8 @@ const SITE = 'https://siman.siman-app.workers.dev';                       // the
 const PAGES = 'https://lial-apps.github.io/siman';
 const ALLOWED = ['https://lial-apps.github.io', 'https://siman.siman-app.workers.dev'];
 const TTL = 30 * 24 * 3600;
-const MAX_PDF = 15 * 1024 * 1024, MAX_PER_DAY = 40, MAX_SIGNERS = 10, MAX_FIELDS = 200, MAX_IMG = 300 * 1024;
+const MAX_PDF = 15 * 1024 * 1024, MAX_PER_DAY = 200, MAX_SIGNERS = 10, MAX_FIELDS = 200, MAX_IMG = 300 * 1024;
+// 6.10.7: MAX_PER_DAY עלה מ-40 ל-200 — בית ספר או רשת סלולרית חולקים כתובת אחת בין הרבה אנשים
 const MAX_GROUP = 2000;                                                   // signatures on one group link
 const TYPES = ['sig', 'initials', 'name', 'date', 'text', 'check'];
 const NOT_FOUND = 'המסמך לא נמצא. ייתכן שהשולח מחק אותו, או שעברו 30 יום מאז שנשלח.';
@@ -209,7 +210,16 @@ export default {
       }
       if (req.method === 'GET' && action === 'responses') {
         if (!isOwner) return fail('forbidden', 403);
-        return json({ responses: await responses(true) });
+        // 6.10.7: בעמודים של 300 (קריאה לכל חתימה; מעל ~1000 פעולות KV הבקשה נכשלה).
+        // בלי cursor — העמוד הראשון; התשובה כוללת cursor להמשך (null בסוף). לקוח ישן מקבל עד 300.
+        const l = await env.DOCS.list({ prefix: `r:${id}:`, limit: 300, cursor: q.get('cursor') || undefined });
+        const page = [];
+        for (let i = 0; i < l.keys.length; i += 50) {
+          const xs = await Promise.all(l.keys.slice(i, i + 50).map(k => env.DOCS.get(k.name)));
+          for (const x of xs) if (x) page.push(JSON.parse(x));
+        }
+        page.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+        return json({ responses: page, cursor: l.list_complete ? null : l.cursor });
       }
 
       // ---------------- changes: from the app or from the signing page only
@@ -264,10 +274,15 @@ export default {
         return json({ ok: true, closed: doc.open.closed });
       }
       if (req.method === 'DELETE' && !action && isOwner) {
-        const keys = ['m:' + id, 'f:' + id, 'o:' + id, ...doc.signers.map(s => `s:${id}:${s.n}`)];
-        let cursor;
-        do { const l = await env.DOCS.list({ prefix: `r:${id}:`, cursor }); keys.push(...l.keys.map(k => k.name)); cursor = l.list_complete ? null : l.cursor; } while (cursor);
-        for (let i = 0; i < keys.length; i += 50) await Promise.all(keys.slice(i, i + 50).map(k => env.DOCS.delete(k)));
+        // 6.10.7: מוחקים בחלקים (עד ~850 מחיקות בבקשה, מתחת למגבלת 1000 פעולות KV). אם נשאר עוד —
+        // {ok:true, more:true} וקריאה נוספת ממשיכה. m: נמחק אחרון, כדי שקריאה חוזרת עוד תמצא את המסמך.
+        const del = async keys => { for (let i = 0; i < keys.length; i += 50) await Promise.all(keys.slice(i, i + 50).map(k => env.DOCS.delete(k))); };
+        const l = await env.DOCS.list({ prefix: `r:${id}:`, limit: 1000 });
+        const rk = l.keys.slice(0, 850).map(k => k.name);
+        await del(rk);
+        if (!l.list_complete || l.keys.length > rk.length) return json({ ok: true, more: true });
+        await del(['f:' + id, 'o:' + id, ...doc.signers.map(s => `s:${id}:${s.n}`)]);
+        await env.DOCS.delete('m:' + id);
         return json({ ok: true });
       }
       return fail('הקישור לא תקין', 403);

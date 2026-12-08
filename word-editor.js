@@ -35,6 +35,8 @@ const HEBG=/[\u0590-\u05FF\uFB1D-\uFB4F]/g, LATG=/[A-Za-z\u00C0-\u024F]/g;
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8');
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 const xmlText=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'');
+// 6.10.7: גם ערך של מאפיין (שם גופן, קישור, שם כותב ההערה) עובר את סינון תווי הבקרה, אחרת הקובץ לא נפתח ב-Word
+const xmlAttr=s=>xmlText(s).replace(/"/g,'&quot;');
 const parseXml=s=>{const d=new DOMParser().parseFromString(s,'application/xml');if(d.getElementsByTagName('parsererror').length)throw new Error('XML פגום בקובץ');return d;};
 const ser=n=>new XMLSerializer().serializeToString(n);
 const kids=(el,...names)=>el?[...el.childNodes].filter(n=>n.nodeType===1&&n.namespaceURI===W&&(!names.length||names.includes(n.localName))):[];
@@ -196,7 +198,7 @@ function addRel(files,part,type,target,mode){
   const rp=relsPathOf(part);let s=txt(files,rp)||(XML_HEAD+'<Relationships xmlns="'+NS.rel+'"></Relationships>');
   const used=new Set([...s.matchAll(/Id="([^"]+)"/g)].map(m=>m[1]));let n=1,id;do id='rIdSm'+(n++);while(used.has(id));
   // 6.8: as a function: a link with "$&" in it (…?max=$&sort=…) was read as a replacement pattern and the file no longer opened
-  s=s.replace('</Relationships>',()=>`<Relationship Id="${id}" Type="${type}" Target="${esc(target)}"${mode?` TargetMode="${mode}"`:''}/></Relationships>`);
+  s=s.replace('</Relationships>',()=>`<Relationship Id="${id}" Type="${type}" Target="${xmlAttr(target)}"${mode?` TargetMode="${mode}"`:''}/></Relationships>`);
   put(files,rp,s);return id;
 }
 
@@ -206,12 +208,17 @@ function ensureNumbering(files,docPart){
   if(!s){s=XML_HEAD+`<w:numbering xmlns:w="${W}"></w:numbering>`;
     ctEnsureOverride(files,'word/numbering.xml',OX+'wordprocessingml.numbering+xml');
     const rels=txt(files,relsPathOf(docPart))||'';if(!rels.includes(RT.numbering))addRel(files,docPart,RT.numbering,'numbering.xml');}
+  // 6.10.7: הרשימות של סימן מסומנות בשם (SimanBullets / SimanNumbers): אם כבר יש אותן בקובץ, משתמשים בהן ולא מוסיפים עוד זוג בכל פתיחה
+  const mine=nm=>{for(const m of s.matchAll(/<w:abstractNum\b[^>]*w:abstractNumId="(\d+)"[^>]*>([\s\S]*?)<\/w:abstractNum>/g))if(new RegExp(`<w:name w:val="${nm}"\\s*/>`).test(m[2]))return m[1];return null;};
+  const numOf=a=>{const m=a&&new RegExp(`<w:num\\b[^>]*w:numId="(\\d+)"[^>]*>\\s*<w:abstractNumId w:val="${a}"\\s*/>\\s*</w:num>`).exec(s);return m?+m[1]:null;};
+  const oa1=mine('SimanBullets'),oa2=mine('SimanNumbers'),on1=numOf(oa1),on2=numOf(oa2);
+  if(on1&&on2)return{bullet:on1,decimal:on2,decAbs:+oa2};
   const absIds=[...s.matchAll(/<w:abstractNum\b[^>]*w:abstractNumId="(\d+)"/g)].map(m=>+m[1]);
   const numIds=[...s.matchAll(/<w:num\b[^>]*w:numId="(\d+)"/g)].map(m=>+m[1]);
   const a1=Math.max(0,...absIds)+1,a2=a1+1,n1=Math.max(0,...numIds)+1,n2=n1+1;
   const bul=['•','◦','▪'],fmt=['decimal','lowerLetter','lowerRoman'];
   const lvl=(i,kind)=>`<w:lvl w:ilvl="${i}"><w:start w:val="1"/><w:numFmt w:val="${kind==='b'?'bullet':fmt[i%3]}"/><w:lvlText w:val="${kind==='b'?bul[i%3]:`%${i+1}.`}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${720*(i+1)}" w:hanging="360"/></w:pPr>${kind==='b'?'<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial" w:hint="default"/></w:rPr>':''}</w:lvl>`;
-  const abs=(id,kind)=>`<w:abstractNum w:abstractNumId="${id}"><w:multiLevelType w:val="hybridMultilevel"/>${[0,1,2,3,4,5,6,7,8].map(i=>lvl(i,kind)).join('')}</w:abstractNum>`;
+  const abs=(id,kind)=>`<w:abstractNum w:abstractNumId="${id}"><w:multiLevelType w:val="hybridMultilevel"/><w:name w:val="${kind==='b'?'SimanBullets':'SimanNumbers'}"/>${[0,1,2,3,4,5,6,7,8].map(i=>lvl(i,kind)).join('')}</w:abstractNum>`;
   const absXml=abs(a1,'b')+abs(a2,'n');
   const i=s.search(/<w:num\b/);
   s=i>=0?s.slice(0,i)+absXml+s.slice(i):s.replace(/<\/w:numbering>\s*$/,absXml+'</w:numbering>');
@@ -333,20 +340,30 @@ async function prepare(bytes){
   if(heb){const d=vs.getElementsByTagNameNS(W,'rPrDefault')[0];if(d)csRun(kid(d,'rPr'));}
   const vfiles=new Map(files);put(vfiles,docPart,ser(view));put(vfiles,'word/styles.xml',ser(vs));
   // headers and footers: which part is shown (first-page header when the document has one), and its page-number fields
-  const sect0=kids(body,'sectPr').pop()||null;const titlePg=!!kid(sect0,'titlePg');const hf={};const drl=relsOf(files,docPart);
+  const sect0=kids(body,'sectPr').pop()||null;const titlePg=!!kid(sect0,'titlePg');const hf={},hfAll=[];const drl=relsOf(files,docPart);
   for(const kind of ['header','footer']){
     const refs=kids(sect0,kind+'Reference');const ref=(titlePg&&refs.find(r=>wAttr(r,'type')==='first'))||refs.find(r=>(wAttr(r,'type')||'default')==='default')||null;
-    let path=null;if(ref){const rl=drl.find(x=>x.id===(ref.getAttributeNS(NS.r,'id')||ref.getAttribute('r:id')));if(rl)path=resolveTarget(docPart,rl.target);}
-    hf[kind]={type:ref?(wAttr(ref,'type')||'default'):'default',path:path&&files.has(path)?path:null};
-    if(hf[kind].path){try{
-      const src=txt(files,path),hn=parseXml(src);unwrap(hn.documentElement);splitAtomRuns(hn);
-      const hd=hn.cloneNode(true);
-      markAtoms([...hn.getElementsByTagNameNS(W,'r')],[...hd.getElementsByTagNameNS(W,'r')],hd);
-      markFields(hd);put(vfiles,path,ser(hd));
-      // the paragraphs, tables, pictures (a company logo) and page numbers of the header are written back
-      // from here, exactly as they were, unless the person changed them
-      hf[kind].norm=hn.documentElement;hf[kind].root=(src.match(/<w:(?:hdr|ftr)\b[^>]*>/)||[null])[0];
-    }catch(e){console.warn('header',e);}}
+    const refPath=r=>{const rl=drl.find(x=>x.id===(r.getAttributeNS(NS.r,'id')||r.getAttribute('r:id')));const p=rl&&resolveTarget(docPart,rl.target);return p&&files.has(p)?p:null;};
+    hf[kind]={type:ref?(wAttr(ref,'type')||'default'):'default',path:ref?refPath(ref):null};
+    // 6.10.7: כל הכותרות של כל המקטעים מוכנות ומסומנות, כדי שהכותרת שעל המסך (של המקטע הראשון) תיכתב בחזרה
+    // לקובץ שלה ולא לכותרת של המקטע האחרון. כותרות שלא מוצגות לא נכתבות בכלל
+    for(const sp of body.getElementsByTagNameNS(W,'sectPr'))for(const r of kids(sp,kind+'Reference')){
+      const path=refPath(r);if(!path||hfAll.some(x=>x.path===path))continue;
+      try{
+        const src=txt(files,path),hn=parseXml(src);unwrap(hn.documentElement);splitAtomRuns(hn);
+        const hd=hn.cloneNode(true);
+        markAtoms([...hn.getElementsByTagNameNS(W,'r')],[...hd.getElementsByTagNameNS(W,'r')],hd);
+        markFields(hd);
+        // 6.10.7: סימן בלתי נראה בפסקה הראשונה, שבפתיחה מזהה מאיזה קובץ באה הכותרת שעל המסך
+        const p0=hd.getElementsByTagNameNS(W,'p')[0];
+        if(p0){const h=wNew(hd,'hyperlink',{anchor:'__hf'+hfAll.length});const rr=wNew(hd,'r');const t=wNew(hd,'t');t.textContent='​';rr.appendChild(t);h.appendChild(rr);const pr=kid(p0,'pPr');p0.insertBefore(h,pr?pr.nextSibling:p0.firstChild);}
+        put(vfiles,path,ser(hd));
+        // the paragraphs, tables, pictures (a company logo) and page numbers of the header are written back
+        // from here, exactly as they were, unless the person changed them
+        hfAll.push({path,norm:hn.documentElement,root:(src.match(/<w:(?:hdr|ftr)\b[^>]*>/)||[null])[0]});
+      }catch(e){console.warn('header',e);}
+    }
+    const own=hfAll.find(x=>x.path===hf[kind].path);if(own){hf[kind].norm=own.norm;hf[kind].root=own.root;}
   }
   const cm=readComments(files,docPart);
   const vz=new JSZip();for(const [p,b] of vfiles)vz.file(p,b);
@@ -363,7 +380,7 @@ async function prepare(bytes){
   let themeCs={};const th=[...files.keys()].find(k=>/^word\/theme\/theme\d*\.xml$/.test(k));
   if(th){const t=txt(files,th);const mj=t.match(/<a:majorFont>[\s\S]*?<a:cs typeface="([^"]*)"/),mn=t.match(/<a:minorFont>[\s\S]*?<a:cs typeface="([^"]*)"/);
     themeCs={major:mj&&mj[1],minor:mn&&mn[1]};}
-  return{files,docPart,docStr,norm,body,sdoc,styles:readStyles(sdoc),atoms,viewBytes,page,sect,num,heb,def,themeCs,sb,hf,cm};
+  return{files,docPart,docStr,norm,body,sdoc,styles:readStyles(sdoc),atoms,viewBytes,page,sect,num,heb,def,themeCs,sb,hf,hfAll,cm};
 }
 function defaultsOf(files,sdoc,heb){
   let font=null,size=null;
@@ -1702,7 +1719,7 @@ function patchPPr(pPr,el,old,now,ctx,opts){
 }
 const U_MAP={solid:'single',double:'double',dotted:'dotted',dashed:'dash',wavy:'wave'};
 function rprXml(p,rtl,styled){
-  let x='';if(p.ff){const f=esc(p.ff);x+=`<w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:cs="${f}" w:eastAsia="${f}"/>`;}
+  let x='';if(p.ff){const f=xmlAttr(p.ff);x+=`<w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:cs="${f}" w:eastAsia="${f}"/>`;}
   if(p.b)x+='<w:b/><w:bCs/>';else if(styled)x+='<w:b w:val="0"/><w:bCs w:val="0"/>';
   if(p.i)x+='<w:i/><w:iCs/>';else if(styled)x+='<w:i w:val="0"/><w:iCs w:val="0"/>';
   if(p.s)x+='<w:strike/>';
@@ -1758,7 +1775,7 @@ function runsOf(nodes,block,ctx){
     if(c.tagName==='HR'||c.tagName==='STYLE'||c.tagName==='SCRIPT')continue;
     if(c.tagName==='A'&&c.getAttribute('href')){
       const inner=runsOf([...c.childNodes],block,ctx);if(!inner)continue;const h=c.getAttribute('href');
-      if(h.startsWith('#'))out.push({raw:`<w:hyperlink w:anchor="${esc(h.slice(1))}" w:history="1">${inner}</w:hyperlink>`});
+      if(h.startsWith('#'))out.push({raw:`<w:hyperlink w:anchor="${xmlAttr(h.slice(1))}" w:history="1">${inner}</w:hyperlink>`});
       else out.push({raw:`<w:hyperlink r:id="${ctx.rel(RT.link,h,'External')}" w:history="1">${inner}</w:hyperlink>`});
       continue;
     }
@@ -1807,7 +1824,10 @@ function paraXml(el,ctx,opts={}){
   const key=el.dataset.src,ent=key?E.map.get(key):null;
   if(ent&&ent.kind==='p'&&!opts.list&&!ctx.used.has(key)&&outerSig(el)===ent.html){
     ctx.used.add(key);let xe=ent.xml;const sp=kid(kid(xe,'pPr'),'sectPr');
-    if(sp&&ctx.last.get(key)!==el){xe=xe.cloneNode(true);const pp=kid(xe,'pPr');pp.removeChild(kid(pp,'sectPr'));}
+    const dropSp=sp&&ctx.last.get(key)!==el,dropBm=ctx.bm&&ctx.bm.has(key);
+    if(dropSp||dropBm){xe=xe.cloneNode(true);const pp=kid(xe,'pPr');if(dropSp)pp.removeChild(kid(pp,'sectPr'));
+      // 6.10.7: הסימניות כבר נכתבו בעותק אחר של הפסקה: סימנייה כפולה פוגמת בקובץ
+      if(dropBm)for(const b of [...paraOwn(xe,W,'bookmarkStart'),...paraOwn(xe,W,'bookmarkEnd')])b.parentNode.removeChild(b);}
     return ctx.clean(ser(xe));
   }
   let pPr,old=null;
@@ -1823,7 +1843,31 @@ function paraXml(el,ctx,opts={}){
     if(!(nx&&nx.dataset&&nx.dataset.toc==='e'))post='<w:r><w:fldChar w:fldCharType="end"/></w:r>';
   }
   const runs=runsOf([...el.childNodes].filter(n=>!(n.nodeType===1&&/^(UL|OL|TABLE)$/.test(n.tagName))),el,ctx);
-  return`<w:p>${pPr.childNodes.length?ctx.clean(ser(pPr)):''}${pre}${runs}${post}</w:p>`;
+  // 6.10.7: פסקה מהקובץ שנבנית מחדש שומרת את הסימניות שלה (בהתחלה ובסוף), כדי שתוכן העניינים והפניות לעמוד ימשיכו לעבוד,
+  // ונספר מה שהיה בה ולא נשמר (נוסחה, שדה, מעקב שינויים, פקד תוכן) כדי לומר זאת בהודעת השמירה
+  let bmS='',bmE='';
+  if(ent&&ent.kind==='p'){
+    if(!ctx.used.has(key)&&!(ctx.bm&&ctx.bm.has(key))){(ctx.bm||(ctx.bm=new Set())).add(key);
+      bmS=paraOwn(ent.xml,W,'bookmarkStart').map(b=>ctx.clean(ser(b))).join('');bmE=paraOwn(ent.xml,W,'bookmarkEnd').map(b=>ctx.clean(ser(b))).join('');}
+    const ls=el.dataset.toc==='e'?[]:paraLoss(ent.xml,/^[hf]\./.test(key));
+    if(ls.length){const L=ctx.loss||(ctx.loss={n:0,k:new Set()});L.n++;ls.forEach(x=>L.k.add(x));}
+  }
+  return`<w:p>${pPr.childNodes.length?ctx.clean(ser(pPr)):''}${bmS}${pre}${runs}${post}${bmE}</w:p>`;
+}
+// 6.10.7: רכיבים של הפסקה עצמה (לא בתוך תמונה, תיבת טקסט או מאפייני הפסקה, שנשמרים בשלמותם)
+function paraOwn(xe,ns,name){
+  return [...xe.getElementsByTagNameNS(ns,name)].filter(n=>{for(let p=n.parentNode;p&&p!==xe;p=p.parentNode)if(p.nodeType===1&&['pPr','rPr','drawing','pict','object','txbxContent','AlternateContent'].includes(p.localName))return false;return true;});
+}
+// 6.10.7: מה שהיה בפסקה המקורית ובנייה מחדש מה-HTML לא שומרת. בכותרת, מספר עמוד נשמר (הוא מוצג כשדה)
+const MATH_NS='http://schemas.openxmlformats.org/officeDocument/2006/math';
+function paraLoss(xe,inHF){
+  const pg=s=>inHF&&/^\s*(PAGE|NUMPAGES|SECTIONPAGES)\b/i.test(s||'');const out=[];
+  if(paraOwn(xe,MATH_NS,'oMath').length)out.push('נוסחאות');
+  const ins=paraOwn(xe,W,'instrText');
+  if(ins.some(n=>!pg(n.textContent))||(!ins.length&&paraOwn(xe,W,'fldChar').length)||paraOwn(xe,W,'fldSimple').some(n=>!pg(wAttr(n,'instr'))))out.push('שדות');
+  if(['ins','del','moveFrom','moveTo'].some(t=>paraOwn(xe,W,t).length))out.push('שינויים במעקב');
+  if(paraOwn(xe,W,'sdt').length)out.push('פקדי תוכן');
+  return out;
 }
 function hrXml(el){const rtl=getComputedStyle(el.parentElement||E.body).direction==='rtl';
   return`<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr>${rtl?'<w:bidi/>':''}<w:spacing w:before="0" w:after="120"/></w:pPr></w:p>`;}
@@ -1996,7 +2040,7 @@ async function buildDocx(){
   for(const img of E.main.querySelectorAll('img'))if(!img.closest('[data-atom]'))ctx.imgs.set(img,await imgBytes(img));
   let bodyXml=exportContainer(E.main,ctx);
   const newRefs=[];
-  for(const k of ['header','footer'])if(hfHtml(k)!==E.hfOrig[k]){const r=await hfXml(k,files,st.docPart,st);if(r)newRefs.push(r);}
+  for(const k of ['header','footer'])if(hfHtml(k)!==E.hfOrig[k]){const r=await hfXml(k,files,st.docPart,st,ctx);if(r)newRefs.push(r);}
   const liveNow=[...E.cm.values()].filter(c=>cmLive(c)).map(c=>c.id).sort().join(',');
   if(E.cmDirty||liveNow!==E.cmOrigLive)cmXml(files,st.docPart);
   if(!bodyXml)bodyXml=`<w:p><w:pPr>${st.heb?'<w:bidi/>':''}</w:pPr></w:p>`;
@@ -2007,7 +2051,7 @@ async function buildDocx(){
   if(ctx.extra.length){const n=txt(files,'word/numbering.xml');put(files,'word/numbering.xml',n.replace(/<\/w:numbering>\s*$/,ctx.extra.join('')+'</w:numbering>'));}
   const z=new JSZip();for(const [p,b] of files)z.file(p,b);
   const bytes=await z.generateAsync({type:'uint8array',compression:'DEFLATE',compressionOptions:{level:6}});
-  return{bytes,lost:ctx.lost};
+  return{bytes,lost:ctx.lost,loss:ctx.loss};
 }
 
 
@@ -2067,7 +2111,7 @@ function removePageNumbers(){
   markDirty();hint(n?'מספרי העמודים הוסרו':'אין מספרי עמודים במסמך');
 }
 function hfField(f){if(!E.hf)return;mutate(()=>{const r=liveRange();if(!r)return;r.deleteContents();const t=document.createElement('template');t.innerHTML=fld(f);const n=t.content.firstChild;r.insertNode(n);caretTo(n.parentNode,[...n.parentNode.childNodes].indexOf(n)+1);});}
-async function hfXml(k,files,docPart,st){
+async function hfXml(k,files,docPart,st,mctx){
   const el=hfBox(k).firstElementChild;const tag=k==='header'?'w:hdr':'w:ftr';let path=st.hf[k].path,ref=null;
   if(!path){let n=1;do path=`word/${k}${n++}.xml`;while(files.has(path));
     ctEnsureOverride(files,path,OX+`wordprocessingml.${k}+xml`);ref={kind:k,type:st.hf[k].type,rid:addRel(files,docPart,RT_HF(k),path.replace(/^word\//,''))};}
@@ -2078,6 +2122,8 @@ async function hfXml(k,files,docPart,st){
   const clean=x=>x.replace(/ xmlns:(\w+)="([^"]+)"/g,(m,p2,u)=>decl.get(p2)===u?'':m);
   const hctx={files,used:new Set(),last:new Map(),imgs:new Map(),props:new Map(),atomUsed:new Set(),lost:0,clean,numMax:0,extra:[],decUsed:false,
     nextDocPr:5000+(k==='footer'?500:0),rel:(type,target,mode)=>addRel(files,path,type,target,mode),newDec(){return E.st.num.decimal;}};
+  // 6.10.7: מה שלא נשמר בכותרת נספר יחד עם גוף המסמך, להודעת השמירה
+  if(mctx)hctx.loss=mctx.loss||(mctx.loss={n:0,k:new Set()});
   if(el)for(const img of el.querySelectorAll('img'))if(!img.closest('[data-atom]'))hctx.imgs.set(img,await imgBytes(img));
   const inner=(el&&exportContainer(el,hctx))||`<w:p><w:pPr>${st.heb?'<w:bidi/>':''}</w:pPr></w:p>`;
   put(files,path,XML_HEAD+root+inner+`</${tag}>`);
@@ -2161,7 +2207,7 @@ function cmXml(files,docPart){
   const rl=relsOf(files,docPart);let r1=rl.find(r=>r.type===RT_CM);let path=r1?resolveTarget(docPart,r1.target):'word/comments.xml';
   if(!live.length&&!r1)return;
   const para=(t,i,last,c)=>`<w:p${last?` w14:paraId="${pidOf(c)}" w14:textId="77777777"`:''}><w:pPr>${HEB.test(t)||(!t&&E.st.heb)?'<w:bidi/>':''}</w:pPr>${i===0?'<w:r><w:annotationRef/></w:r>':''}${t?`<w:r><w:rPr>${HEB.test(t)?'<w:rtl/>':''}</w:rPr>${textXml(t)}</w:r>`:''}</w:p>`;
-  const body=live.map(c=>{const lines=(c.text||'').split('\n');return`<w:comment w:id="${c.id}" w:author="${esc(c.author||'')}" w:date="${esc(c.date||new Date().toISOString().replace(/\.\d+Z$/,'Z'))}" w:initials="${esc(c.initials||initials(c.author))}">${lines.map((t,i)=>para(t,i,i===lines.length-1,c)).join('')}</w:comment>`;}).join('');
+  const body=live.map(c=>{const lines=(c.text||'').split('\n');return`<w:comment w:id="${c.id}" w:author="${xmlAttr(c.author||'')}" w:date="${xmlAttr(c.date||new Date().toISOString().replace(/\.\d+Z$/,'Z'))}" w:initials="${xmlAttr(c.initials||initials(c.author))}">${lines.map((t,i)=>para(t,i,i===lines.length-1,c)).join('')}</w:comment>`;}).join('');
   const NSX=`xmlns:w="${W}" xmlns:w14="${W14}" xmlns:w15="${W15}" xmlns:mc="${NS.mc}" mc:Ignorable="w14 w15"`;
   put(files,path,XML_HEAD+`<w:comments ${NSX}>${body}</w:comments>`);
   if(!r1){ctEnsureOverride(files,path,OX+'wordprocessingml.comments+xml');addRel(files,docPart,RT_CM,'comments.xml');}
@@ -2351,16 +2397,19 @@ async function mount(){
     renderHeaders:true,renderFooters:true,renderFootnotes:true,renderEndnotes:true,renderChanges:false,renderComments:false,trimXmlDeclaration:true,ignoreWidth:false,ignoreHeight:false,ignoreFonts:false});
   // paragraph styles also reach text typed straight into the paragraph (docx-preview styles only its spans)
   for(const el of q('weStyles').querySelectorAll('style'))el.textContent=el.textContent.replace(/(^|\n|\})\s*(p\.[\w-]+) span(\s*\{)/g,'$1$2, $2 span$3');
-  let hdr=null,ftr=null;const notes=q('weNotes');
+  let hdr=null,ftr=null,hdrP=null,ftrP=null;const notes=q('weNotes');
+  // 6.10.7: הסימן שהוכנס בפתיחה אומר מאיזה קובץ באה הכותרת שמוצגת, והוא מוסר מהמסך
+  const hfOf=c=>{const a=c.querySelector('a[href^="#__hf"]');if(!a)return null;const it=st.hfAll[+a.getAttribute('href').slice(5)]||null;a.remove();return it;};
   for(const s of [...host.children]){
     if(s.tagName!=='SECTION'){continue;}
     for(const c of [...s.children]){
-      if(c.tagName==='HEADER'){if(!hdr)hdr=c;}else if(c.tagName==='FOOTER'){if(!ftr)ftr=c;}
+      if(c.tagName==='HEADER'){const it=hfOf(c);if(!hdr){hdr=c;hdrP=it;}}else if(c.tagName==='FOOTER'){const it=hfOf(c);if(!ftr){ftr=c;ftrP=it;}}
       else if(c.tagName==='ARTICLE'){while(c.firstChild)body.append(c.firstChild);}
       else notes.append(c);
     }
   }
   host.remove();
+  for(const [k,it] of [['header',hdrP],['footer',ftrP]])if(it)st.hf[k]={type:st.hf[k].type,path:it.path,norm:it.norm,root:it.root};
   if(hdr)q('weHdr').append(hdr);if(ftr)q('weFtr').append(ftr);
   for(const a of body.querySelectorAll('a[href^="#__"]')){const m=/^#__([ap])(\d+)$/.exec(a.getAttribute('href'));if(!m)continue;
     a.removeAttribute('href');a.contentEditable='false';a.dataset.atom=m[2];a.classList.add(m[1]==='p'?'we-pb':'we-atom');
@@ -2417,6 +2466,8 @@ async function open(opts){
   load.remove();
   fillFonts();buildGallery();wire();
   if(E.st.heb===false){E.body.lang='en';}
+  // 6.10.7: חלק מהמסמך לא הותאם לקובץ המקורי: הוא ייכתב מחדש בשמירה, ואומרים זאת פעם אחת בפתיחה
+  if(E.mapMiss)E.opts.toast('שימו לב: חלק מהמסמך הזה ייכתב בשמירה בצורה פשוטה. שדות, נוסחאות, שינויים במעקב ועיצוב מיוחד בחלק הזה עלולים לא להישמר');
   snap();updateUI();
   if(q('weScroll').clientWidth<px(E.page.w)+48)fitZoom();
   await nextFrame();guides();words();cmRender();
@@ -2435,8 +2486,10 @@ const fileName=()=>((q('weName').value||'').trim().replace(/[\\/:*?"<>|]+/g,'').
 async function build(msg){E.opts.busy(true,msg||'שומר את המסמך…');try{await nextFrame();return await buildDocx();}finally{E.opts.busy(false);}}
 async function doSave(){
   if(!E||E.saving)return;E.saving=true;
-  try{const{bytes,lost}=await build();const ok=await E.opts.save(fileName(),bytes,'docx');
-    if(ok){E.cleanHtml=E.main.innerHTML;E.hfClean={header:hfHtml('header'),footer:hfHtml('footer')};E.cmClean=cmSig();E.pageDirty=false;E.savedOnce=true;markDirty();DRAFT.del(draftKey());E.opts.toast('נשמר: '+fileName()+(lost?`. ${lost} תמונות לא נשמרו`:''));}}
+  try{const{bytes,lost,loss}=await build();const ok=await E.opts.save(fileName(),bytes,'docx');
+    // 6.10.7: גם פסקאות שנשמרו בצורה פשוטה (בלי נוסחה, שדה, מעקב שינויים או פקד תוכן) נאמרות בהודעה
+    const simp=loss&&loss.n?`. ${loss.n===1?'פסקה אחת נשמרה':`${loss.n} פסקאות נשמרו`} בצורה פשוטה, בלי ${[...loss.k].join(', ')}`:'';
+    if(ok){E.cleanHtml=E.main.innerHTML;E.hfClean={header:hfHtml('header'),footer:hfHtml('footer')};E.cmClean=cmSig();E.pageDirty=false;E.savedOnce=true;markDirty();DRAFT.del(draftKey());E.opts.toast('נשמר: '+fileName()+(lost?`. ${lost} תמונות לא נשמרו`:'')+simp);}}
   catch(e){if(!(e&&e.name==='AbortError')){console.error(e);E.opts.toast('השמירה נכשלה: '+(e.message||e));}}
   finally{if(E)E.saving=false;}
 }

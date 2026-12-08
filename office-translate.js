@@ -32,7 +32,7 @@ const liveKind = () => Object.keys(ED).find(k => document.getElementById(ED[k].i
 /* ------------------------------------------------------------ reading the text out of the file */
 // the element order Word expects inside a paragraph's / run's properties
 const PPR = ['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr', 'suppressLineNumbers', 'pBdr', 'shd', 'tabs', 'suppressAutoHyphens', 'kinsoku', 'wordWrap', 'overflowPunct', 'topLinePunct', 'autoSpaceDE', 'autoSpaceDN', 'bidi', 'adjustRightInd', 'snapToGrid', 'spacing', 'ind', 'contextualSpacing', 'mirrorIndents', 'suppressOverlap', 'jc', 'textDirection', 'textAlignment', 'textboxTightWrap', 'outlineLvl', 'divId', 'cnfStyle', 'rPr', 'sectPr', 'pPrChange'];
-const RPR = ['rStyle', 'rFonts', 'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'noProof', 'snapToGrid', 'vanish', 'webHidden', 'color', 'spacing', 'w', 'kern', 'position', 'sz', 'szCs', 'highlight', 'u', 'effect', 'bdr', 'shd', 'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath'];
+const RPR = ['rStyle', 'rFonts', 'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'noProof', 'snapToGrid', 'vanish', 'webHidden', 'color', 'spacing', 'w', 'kern', 'position', 'sz', 'szCs', 'highlight', 'u', 'effect', 'bdr', 'shd', 'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath', 'rPrChange'];
 const TBLPR = ['tblStyle', 'tblpPr', 'tblOverlap', 'bidiVisual', 'tblStyleRowBandSize', 'tblStyleColBandSize', 'tblW', 'jc', 'tblCellSpacing', 'tblInd', 'tblBorders', 'shd', 'tblLayout', 'tblCellMar', 'tblLook', 'tblCaption', 'tblDescription', 'tblPrChange'];
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const kids = (el, name) => [...el.childNodes].filter(n => n.nodeType === 1 && n.nodeName === name);
@@ -56,15 +56,25 @@ function units(doc, kind) {
     if (!LETTER.test(text)) return;
     out.push({ root, segs, text, rtl: isRtlText(text) });
   };
+  // 6.10.7: מעבר שורה או טאב בתוך פסקה מפצלים אותה לחלקים: כל חלק מתורגם לבד ונכתב לריצות שלו,
+  // והמעבר נשאר ביניהם (קודם "Quarterly<a:br/>Report" נשלח כ-"QuarterlyReport")
+  const BRK = { 'w:br': 1, 'w:cr': 1, 'w:tab': 1, 'a:br': 1 };
+  const para = (root, els) => {
+    const n0 = out.length; let ts = [];
+    for (const el of els) { if (BRK[el.nodeName]) { make(root, ts); ts = []; } else ts.push(el); }
+    make(root, ts);
+    // הכיוון של הפסקה נקבע לפי כל הטקסט שלה
+    const us = out.slice(n0); if (us.length > 1) { const r = isRtlText(us.map(u => u.text).join(' ')); us.forEach(u => { u.rtl = r; }); }
+  };
   if (kind === 'docx') {
     for (const p of [...doc.getElementsByTagName('w:p')]) {
-      const ts = [...p.getElementsByTagName('w:t')].filter(t => up(t, 'w:p') === p && !up(t, 'w:del', p) && t.parentNode.nodeName === 'w:r');
-      make(p, ts);
+      const els = [...p.getElementsByTagName('*')].filter(t => (t.nodeName === 'w:t' || BRK[t.nodeName]) && t.parentNode.nodeName === 'w:r' && up(t, 'w:p') === p && !up(t, 'w:del', p));
+      para(p, els);
     }
   } else if (kind === 'pptx') {
     for (const p of [...doc.getElementsByTagName('a:p')]) {
-      const ts = [...p.getElementsByTagName('a:t')].filter(t => up(t, 'a:p') === p && t.parentNode.nodeName === 'a:r');
-      make(p, ts);
+      const els = [...p.getElementsByTagName('*')].filter(t => ((t.nodeName === 'a:t' && t.parentNode.nodeName === 'a:r') || t.nodeName === 'a:br') && up(t, 'a:p') === p);
+      para(p, els);
     }
   } else {
     for (const si of [...doc.getElementsByTagName('si'), ...doc.getElementsByTagName('is')]) {
@@ -93,11 +103,18 @@ async function translateTexts(list, target, progress, kind, stop, via) {
 
 /* ------------------------------------------------------------ writing it back */
 function setOrdered(parent, el, order, prefix) {
-  const name = el.nodeName.replace(prefix, ''), at = order.indexOf(name);
+  // 6.10.7: רכיב שלא ברשימה (w14:* וכד') נחשב כבא אחרי כל המוכרים, אז רכיב מוכר חדש נכנס לפניו
+  const rank = n => { const i = order.indexOf(n.replace(prefix, '')); return i < 0 ? Infinity : i; };
+  const at = rank(el.nodeName);
   const old = kid(parent, el.nodeName); if (old) old.remove();
-  const before = [...parent.childNodes].find(n => n.nodeType === 1 && order.indexOf(n.nodeName.replace(prefix, '')) > at);
+  const before = [...parent.childNodes].find(n => n.nodeType === 1 && rank(n.nodeName) > at);
   parent.insertBefore(el, before || null);
 }
+// 6.10.7: פסקה שפוצלה לכמה חלקים מסתובבת פעם אחת בלבד (אחרת היישור של שקף מתהפך הלוך ושוב)
+const TURNED = new WeakSet();
+const once = root => { if (TURNED.has(root)) return false; TURNED.add(root); return true; };
+// 6.10.7: תווי בקרה אסורים ב-XML, ו-Word / PowerPoint מסרבים לפתוח קובץ שיש בו כאלה
+const xmlSafe = s => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
 function ensure(doc, parent, name, order, prefix) {
   let p = kid(parent, name);
   if (!p) { p = doc.createElementNS(W, name); setOrdered(parent, p, order, prefix); }
@@ -106,11 +123,13 @@ function ensure(doc, parent, name, order, prefix) {
 function wordDir(doc, u, rtl) {
   const p = u.root;
   if (u.rtl === rtl) return;
-  const pPr = kid(p, 'w:pPr') || (() => { const x = doc.createElementNS(W, 'w:pPr'); p.insertBefore(x, p.firstChild); return x; })();
-  if (rtl) setOrdered(pPr, doc.createElementNS(W, 'w:bidi'), PPR, 'w:');
-  // 6.10: left-to-right is said out loud (bidi = 0). Only removing the mark left a Hebrew file's paragraphs
-  // right-to-left, because the file's own default and styles still say so.
-  else { const b = doc.createElementNS(W, 'w:bidi'); b.setAttributeNS(W, 'w:val', '0'); setOrdered(pPr, b, PPR, 'w:'); }
+  if (once(p)) {
+    const pPr = kid(p, 'w:pPr') || (() => { const x = doc.createElementNS(W, 'w:pPr'); p.insertBefore(x, p.firstChild); return x; })();
+    if (rtl) setOrdered(pPr, doc.createElementNS(W, 'w:bidi'), PPR, 'w:');
+    // 6.10: left-to-right is said out loud (bidi = 0). Only removing the mark left a Hebrew file's paragraphs
+    // right-to-left, because the file's own default and styles still say so.
+    else { const b = doc.createElementNS(W, 'w:bidi'); b.setAttributeNS(W, 'w:val', '0'); setOrdered(pPr, b, PPR, 'w:'); }
+  }
   for (const s of u.segs) for (const t of s.ts) {
     const r = t.parentNode; if (r.nodeName !== 'w:r') continue;
     let rPr = kid(r, 'w:rPr'); if (!rPr) { rPr = doc.createElementNS(W, 'w:rPr'); r.insertBefore(rPr, r.firstChild); }
@@ -118,7 +137,7 @@ function wordDir(doc, u, rtl) {
   }
 }
 function slideDir(doc, u, rtl) {
-  if (u.rtl === rtl) return;
+  if (u.rtl === rtl || !once(u.root)) return;
   const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
   let pPr = kid(u.root, 'a:pPr'); if (!pPr) { pPr = doc.createElementNS(A, 'a:pPr'); u.root.insertBefore(pPr, u.root.firstChild); }
   if (rtl) pPr.setAttribute('rtl', '1'); else pPr.removeAttribute('rtl');
@@ -130,7 +149,7 @@ function writeUnit(doc, kind, u, t, rtl) {
   // main look (font, size, color); the other runs are emptied
   let main = 0; u.segs.forEach((g, i) => { if (g.text.trim().length > u.segs[main].text.trim().length) main = i; });
   u.segs.forEach((g, i) => g.ts.forEach((el, j) => {
-    el.textContent = i === main && j === 0 ? t : '';
+    el.textContent = i === main && j === 0 ? xmlSafe(t) : '';
     if (kind !== 'pptx' && i === main && j === 0) el.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
   }));
   if (kind === 'docx') wordDir(doc, u, rtl);
@@ -140,7 +159,9 @@ function writeUnit(doc, kind, u, t, rtl) {
 /* ------------------------------------------------------------ the whole file */
 const PARTS = {
   docx: n => /^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(n),
-  pptx: n => /^ppt\/slides\/slide\d+\.xml$/.test(n),
+  // 6.10.7: גם הערות הדובר, SmartArt (הנתונים והציור השמור) וכותרות של תרשימים. מספר השקף בהערות
+  // הוא שדה (a:fld) ולא ריצה (a:r), ולכן לא נאסף ולא מתורגם
+  pptx: n => /^ppt\/(slides\/slide|notesSlides\/notesSlide|diagrams\/(data|drawing)|charts\/chart)\d+\.xml$/.test(n),
   xlsx: n => n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(n),
 };
 async function translateBytes(kind, bytes, target, progress, stop, via) {
@@ -477,7 +498,8 @@ async function open(kind) {
   const card = runCard();
   try {
     card.set('מכין את הקובץ לתרגום…');
-    if (kind === 'pptx' && typeof A._test.commitText === 'function') A._test.commitText();
+    // 6.10.7: טקסט שנערך ולא נכנס לשקף עוצר את התרגום, במקום לתרגם קובץ בלעדיו
+    if (kind === 'pptx' && typeof A._test.commitText === 'function' && A._test.commitText() === false) throw new Error('הטקסט שנערך לא נכנס לשקף. צאו מהעריכה ונסו שוב');
     // the file is copied as it is now; what is changed in the editor from here on stays in the original only
     const r = await A._test[e.build]();
     const src = r && r.bytes ? r.bytes : r;

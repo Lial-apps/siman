@@ -645,7 +645,7 @@ async function list(o){
       catch(err){busy(false);say('לא הצלחתי לבנות את הקבצים: '+(err.message||err),1);}return;}
     if(id.links)return links(r,o);
     if(id.forget){listSet(listGet().filter(x=>x.id!==r.id));return list(o);}
-    if(id.rm){if(!confirm(`למחוק את "${r.title}" מהשרת? הקישורים יפסיקו לעבוד.`))return;try{await api(`/${r.id}?k=${encodeURIComponent(r.k)}`,{method:'DELETE'});}catch(err){if(!/לא נמצא/.test(err.message)){say(err.message,1);return;}}
+    if(id.rm){if(!confirm(`למחוק את "${r.title}" מהשרת? הקישורים יפסיקו לעבוד.`))return;try{/* 6.10.7: מחיקה בחלקים, עד שהשרת אומר שלא נשאר עוד */for(let i=0;i<20;i++){const j=await api(`/${r.id}?k=${encodeURIComponent(r.k)}`,{method:'DELETE'});if(!j||!j.more)break;}}catch(err){if(!/לא נמצא/.test(err.message)){say(err.message,1);return;}}
       listSet(listGet().filter(x=>x.id!==r.id));return list(o);}
     if(id.dl){busy(true,'בונה את המסמך החתום…');try{const pdf=await getPdf(r.id,{k:r.k});const out=await buildSigned(r.meta,pdf);busy(false);
       const name=`${r.title} - חתום.pdf`;if(o.save)await o.save(name,out,'pdf');else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out],{type:'application/pdf'}));a.download=name;a.click();}}
@@ -657,7 +657,7 @@ async function list(o){
 const groupMeta=(m,x)=>({...m,signers:[{n:0,name:x.label||x.name,status:'signed',at:x.at,values:x.values,ip:x.ip,ua:x.ua,country:x.country,tz:x.tz}]});
 async function groupPdfs(r,only){
   busy(true,'מוריד את החתימות…');
-  const res=(await api(`/${r.id}/responses?k=${encodeURIComponent(r.k)}`)).responses||[];
+  /* 6.10.7: החתימות מגיעות בעמודים של 300 */const res=[];let cur='';do{const j=await api(`/${r.id}/responses?k=${encodeURIComponent(r.k)}${cur?'&cursor='+encodeURIComponent(cur):''}`);res.push(...(j.responses||[]));cur=j.cursor||'';}while(cur);res.sort((a,b)=>String(a.at).localeCompare(String(b.at)));
   const pdf=await getPdf(r.id,{k:r.k});const list=only?res.filter(x=>x.rid===only):res;const out=[];
   for(let i=0;i<list.length;i++){busy(true,list.length>1?`בונה ${i+1} מתוך ${list.length}…`:'בונה את העותק החתום…');out.push({x:list[i],bytes:await buildSigned(groupMeta(r.meta,list[i]),pdf.slice(0))});}
   return out;

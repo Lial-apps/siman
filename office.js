@@ -293,6 +293,9 @@ const OFFICE = (() => {
 
   /* ---------------- extraction into a brand-new file ---------------- */
   const isHeb = t => /[\u0590-\u05FF]/.test(t);
+  // 6.10.7: פונקציה אחת לקובץ החדש: גם " (שם גיליון עם מירכאות שבר את workbook.xml) וגם תווי בקרה, שאסורים ב-XML
+  const ctl = t => String(t).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  const esc = t => ctl(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   async function extractToNew(res) {
     const c = content(res), f = res.files;
     if (res.kind === 'pptx') {
@@ -300,9 +303,9 @@ const OFFICE = (() => {
       for (const it of c.items) {
         const s = pptx.addSlide();
         const title = it.paras.find(p => p.title) || it.paras[0]; const body = it.paras.filter(p => p !== title);
-        if (title) s.addText(title.t, { x: 0.5, y: 0.35, w: 12.3, h: 0.9, fontSize: 30, bold: true, align: isHeb(title.t) ? 'right' : 'left', rtlMode: isHeb(title.t), fontFace: 'Arial' });
+        if (title) s.addText(ctl(title.t), { x: 0.5, y: 0.35, w: 12.3, h: 0.9, fontSize: 30, bold: true, align: isHeb(title.t) ? 'right' : 'left', rtlMode: isHeb(title.t), fontFace: 'Arial' });
         const imgs = it.images.slice(0, 2); const bodyW = imgs.length ? 7.6 : 12.3;
-        if (body.length) s.addText(body.map(p => ({ text: p.t, options: { breakLine: true, rtlMode: isHeb(p.t), align: isHeb(p.t) ? 'right' : 'left' } })), { x: imgs.length ? 5.2 : 0.5, y: 1.4, w: bodyW, h: 5.6, fontSize: 18, valign: 'top', fontFace: 'Arial' });
+        if (body.length) s.addText(body.map(p => ({ text: ctl(p.t), options: { breakLine: true, rtlMode: isHeb(p.t), align: isHeb(p.t) ? 'right' : 'left' } })), { x: imgs.length ? 5.2 : 0.5, y: 1.4, w: bodyW, h: 5.6, fontSize: 18, valign: 'top', fontFace: 'Arial' });
         imgs.forEach((p, k) => { const e = extOf(p); const b64 = btoa(Array.from(f.get(p), ch => String.fromCharCode(ch)).join('')); s.addImage({ data: `image/${e === 'jpg' ? 'jpeg' : e};base64,${b64}`, x: 0.5, y: 1.4 + k * 2.9, w: 4.4, h: 2.7, sizing: { type: 'contain', w: 4.4, h: 2.7 } }); });
       }
       if (!c.items.length) pptx.addSlide().addText('לא נמצא תוכן לשחזור', { x: 0.5, y: 3, w: 12.3, h: 1, align: 'center', fontSize: 24 });
@@ -310,7 +313,6 @@ const OFFICE = (() => {
     }
     if (res.kind === 'docx') {
       const paras = c.items[0] ? c.items[0].paras : [];
-      const esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       const body = paras.map(p => { const h = isHeb(p.t); return `<w:p><w:pPr>${h ? '<w:bidi/>' : ''}${p.title ? '<w:spacing w:before="240" w:after="120"/>' : ''}</w:pPr>${p.t ? `<w:r><w:rPr>${p.title ? '<w:b/><w:bCs/><w:sz w:val="32"/><w:szCs w:val="32"/>' : ''}${h ? '<w:rtl/>' : ''}</w:rPr><w:t xml:space="preserve">${esc(p.t)}</w:t></w:r>` : ''}</w:p>`; }).join('');
       const z = new JSZip();
       z.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="' + OX + 'wordprocessingml.document.main+xml"/></Types>');
@@ -319,7 +321,6 @@ const OFFICE = (() => {
       return { bytes: await z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), ext: 'docx', mime: KIND.docx.mime };
     }
     if (res.kind === 'xlsx') {
-      const esc = t => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       const colName = i => { let s = ''; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
       const sheets = c.items.length ? c.items : [{ name: 'Sheet1', rows: [] }];
       const z = new JSZip();

@@ -22,7 +22,9 @@ const NS={
 const REL_IMG='http://schemas.openxmlformats.org/officeDocument/2006/relationships/image';
 const REL_DRAW='http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing';
 const XML_HEAD='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n';
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+// 6.10.7: תווי בקרה אסורים ב-XML (Word ו-PowerPoint מסרבים לקובץ), אז הם יורדים בכל טקסט שנכתב
+const xmlSafe=s=>String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'');
+const esc=s=>xmlSafe(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 const HEB=/[\u0590-\u05FF\u0600-\u06FF]/;
 const FONT_NAME={alef:'Alef',heebo:'Heebo',rubik:'Rubik',noto:'Noto Sans Hebrew',david:'David',frank:'Frank Ruehl'};
 const hex=c=>{c=String(c||'#000').trim();if(/^#[0-9a-f]{3}$/i.test(c))c='#'+c.slice(1).split('').map(x=>x+x).join('');
@@ -592,7 +594,7 @@ async function intoBlank(zip,relsPath,R,bodyP,pm,it,yy,id){
     for(const c of [...rPr.childNodes])if(c.localName==='u'||c.localName==='rtl')rPr.removeChild(c);
     const u=mk('u');u.setAttributeNS(W_NS,'w:val','single');rPr.appendChild(u);
     if(HEB.test(it.text))rPr.appendChild(mk('rtl'));
-    lines(it.text).forEach((l,i)=>{if(i)vr.appendChild(mk('br'));const t=mk('t');t.setAttribute('xml:space','preserve');t.textContent=' '+l.trim()+' ';vr.appendChild(t);});
+    lines(it.text).forEach((l,i)=>{if(i)vr.appendChild(mk('br'));const t=mk('t');t.setAttribute('xml:space','preserve');t.textContent=xmlSafe(' '+l.trim()+' ');vr.appendChild(t);}); // 6.10.7: בלי תווי בקרה
   }else{
     // a signature (or a check mark): a picture tied to this spot in the text, so it moves with the line in Word,
     // lying over the line, which stays. (A picture inside the line was cut to the height of the text when Word
@@ -993,7 +995,7 @@ function docRead(bytes){
       if(ch==='\x01'||ch==='\x08'){flush();runs.push({ch,g,pcG:pc.g,cp});continue;}
       if('\x02\x03\x04\x05\x1f'.includes(ch))continue;
       const t=ch==='\x1e'?'-':ch;
-      if(cur&&cur.g===g&&cur.pcG===pc.g&&cur.fld===fld&&!'\t\x0b\x0c'.includes(t)&&!'\t\x0b\x0c'.includes(cur.t.slice(-1)))cur.t+=t;
+      if(cur&&cur.g===g&&cur.pcG===pc.g&&cur.fld===fld&&!'\t\x0b\x0c\x0e'.includes(t)&&!'\t\x0b\x0c\x0e'.includes(cur.t.slice(-1)))cur.t+=t;
       else{flush();cur={t,g,pcG:pc.g,fld};}
     }
     flush();if(runs.length)paras.push({runs,end:'\r',papG:null,istd:0});
@@ -1081,7 +1083,8 @@ function docModelXml(M,ctx){
     // a page field in its long form: Word and the editor keep it live, and a viewer that does not count pages shows the kept number
     if(r.fld){if(fldSeen.has(r.fld.id))return'';fldSeen.add(r.fld.id);const rp=rPr(r.c,r.t);
       return`<w:r>${rp}<w:fldChar w:fldCharType="begin"/></w:r><w:r>${rp}<w:instrText xml:space="preserve"> ${r.fld.instr} </w:instrText></w:r><w:r>${rp}<w:fldChar w:fldCharType="separate"/></w:r><w:r>${rp}<w:t xml:space="preserve">${esc(r.t)}</w:t></w:r><w:r>${rp}<w:fldChar w:fldCharType="end"/></w:r>`;}
-    return String(r.t).split(/(\t|\x0b|\x0c)/).map(s=>s==='\t'?'<w:r><w:tab/></w:r>':s==='\x0b'?'<w:r><w:br/></w:r>':s==='\x0c'?'<w:r><w:br w:type="page"/></w:r>':s?`<w:r>${rPr(r.c,s)}<w:t xml:space="preserve">${esc(s)}</w:t></w:r>`:'').join('');
+    // 6.10.7: גם מעבר עמודה (\x0e) נהיה מעבר אמיתי; שאר תווי הבקרה יורדים ב-esc
+    return String(r.t).split(/(\t|\x0b|\x0c|\x0e)/).map(s=>s==='\t'?'<w:r><w:tab/></w:r>':s==='\x0b'?'<w:r><w:br/></w:r>':s==='\x0c'?'<w:r><w:br w:type="page"/></w:r>':s==='\x0e'?'<w:r><w:br w:type="column"/></w:r>':s?`<w:r>${rPr(r.c,s)}<w:t xml:space="preserve">${esc(s)}</w:t></w:r>`:'').join('');
   }
   function pPr(p){
     const pp=p.pp,o=[];const txt=p.runs.map(r=>r.t||'').join('');

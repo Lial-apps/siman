@@ -16,7 +16,8 @@ const RT_SST='http://schemas.openxmlformats.org/officeDocument/2006/relationship
 const RT_STY='http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles';
 const XML_HEAD='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n';
 const enc=new TextEncoder(),dec=new TextDecoder('utf-8');
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+// 6.10.7: תווי בקרה אסורים ב-XML (קובץ פגום) — מוסרים בכל טקסט שנכתב דרך esc
+const esc=s=>String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 const parseXml=s=>{const d=new DOMParser().parseFromString(s,'application/xml');if(d.getElementsByTagName('parsererror').length)throw new Error('XML פגום בקובץ');return d;};
 const ser=n=>{const s=new XMLSerializer().serializeToString(n);return n.nodeType===9&&!/^<\?xml/.test(s)?XML_HEAD+s:s;};
 const kids=(el,...n)=>el?[...el.childNodes].filter(x=>x.nodeType===1&&x.namespaceURI===S&&(!n.length||n.includes(x.localName))):[];
@@ -173,8 +174,10 @@ function readSheet(files,path,sst){
   const defH=fp&&fp.getAttribute('defaultRowHeight')?+fp.getAttribute('defaultRowHeight'):15;
   const defW=fp&&fp.getAttribute('defaultColWidth')?+fp.getAttribute('defaultColWidth'):(fp&&fp.getAttribute('baseColWidth')?+fp.getAttribute('baseColWidth')+.71:8.43);
   const cols=new Map();
+  // 6.10.7: כל העמודות בטווח (בלי עצירה אחרי 300), וכל התכונות המקוריות נשמרות ב-attrs (outlineLevel, collapsed…) כדי לכתוב אותן בחזרה
   for(const c of kids(kid(root,'cols'),'col')){const a=+c.getAttribute('min')-1,b=+c.getAttribute('max')-1;
-    for(let i=a;i<=Math.min(b,a+16383)&&i<=16383;i++){cols.set(i,{w:c.getAttribute('width')?+c.getAttribute('width'):null,hidden:c.getAttribute('hidden')==='1',style:c.getAttribute('style'),custom:c.getAttribute('customWidth')});if(b>a+300&&i>a+300)break;}}
+    const attrs={};for(const x of c.attributes)if(x.name!=='min'&&x.name!=='max')attrs[x.name]=x.value;
+    for(let i=Math.max(0,a);i<=Math.min(b,16383);i++)cols.set(i,{w:c.getAttribute('width')?+c.getAttribute('width'):null,hidden:/^(1|true)$/.test(c.getAttribute('hidden')||''),style:c.getAttribute('style'),custom:c.getAttribute('customWidth'),attrs});}
   const rows=new Map(),cells=new Map();const shared={};
   let rr=-1;
   for(const row of kids(kid(root,'sheetData'),'row')){
@@ -291,7 +294,7 @@ function tokenize(s){
     if((m=re.str.exec(rest))){out.push({t:'str',v:m[1].replace(/""/g,'"')});i+=m[0].length;continue;}
     if((m=re.num.exec(rest))){out.push({t:'num',v:+m[0]});i+=m[0].length;continue;}
     if((m=re.err.exec(rest))){out.push({t:'err',v:m[0].toUpperCase()});i+=m[0].length;continue;}
-    if((m=re.fn.exec(rest))){out.push({t:'fn',v:m[1].toUpperCase().replace(/^_XLFN\./,'')});i+=m[0].length;continue;}
+    if((m=re.fn.exec(rest))){out.push({t:'fn',v:m[1].toUpperCase().replace(/^_XLFN\.(_XLWS\.)?/,'')});/* 6.10.7: גם _xlws. (FILTER, SORT) */i+=m[0].length;continue;}
     if((m=re.ref.exec(rest))){const sh=m[1]?m[1].replace(/^'|'$/g,'').replace(/''/g,"'"):null;
       out.push({t:'ref',sheet:sh,c1:colIdx(m[2]),r1:+m[3]-1,c2:m[4]?colIdx(m[4]):colIdx(m[2]),r2:m[5]?+m[5]-1:+m[3]-1,range:!!m[4]});i+=m[0].length;continue;}
     if((m=re.col.exec(rest))){const sh=m[1]?m[1].replace(/^'|'$/g,'').replace(/''/g,"'"):null;
@@ -1123,7 +1126,44 @@ function structural(axis,at,n){
     for(const e of R.getElementsByTagNameNS(S,'formula'))e.textContent=shiftFormula(e.textContent,name,true,axis,at,n);
     for(const tag of ['hyperlink','autoFilter']){for(const e of [...R.getElementsByTagNameNS(S,tag)]){const v=shiftRangeStr(e.getAttribute('ref')||'',axis,at,n);if(v)e.setAttribute('ref',v);else e.parentNode.removeChild(e);}}
     for(const dn of X.st.wbDoc.getElementsByTagNameNS(S,'definedName')){const nf=shiftFormula(dn.textContent,name,false,axis,at,n);if(nf!==dn.textContent){dn.textContent=nf;X.wbDirty=true;}}
+    // 6.10.7: טבלאות של הגיליון (xl/tables): הטווח, הסינון, המיון ועמודות הטבלה זזים יחד עם התאים
+    const files=X.st.files,tp=kid(R,'tableParts'),heads=[];
+    if(tp){const trl=rels(files,sh.path);
+      for(const p of kids(tp,'tablePart')){const rl=trl.find(r=>r.id===p.getAttributeNS(NS.r,'id'));if(!rl)continue;
+        const tpath=resolveTarget(sh.path,rl.target),s0=txt(files,tpath);if(!s0)continue;
+        const td=parseXml(s0),T=td.documentElement,g0=parseRange(T.getAttribute('ref')||'');if(!g0)continue;
+        const ns=shiftRangeStr(rangeStr(g0),axis,at,n);
+        if(!ns){// כל הטבלה נמחקה: מוציאים אותה מהגיליון ומהקובץ
+          tp.removeChild(p);const left=kids(tp,'tablePart').length;if(left)tp.setAttribute('count',left);else R.removeChild(tp);
+          const rp=relsPathOf(sh.path),s1=txt(files,rp);if(s1)put(files,rp,s1.replace(new RegExp(`<Relationship[^>]*Id="${rl.id}"[^>]*/>`),''));
+          files.delete(tpath);files.delete(relsPathOf(tpath));ctRemove(files,tpath);continue;}
+        const g=parseRange(ns),hr=T.getAttribute('headerRowCount')==='0'?0:1,tr=+(T.getAttribute('totalsRowCount')||0);
+        if(g.r2-g.r1<hr+tr)g.r2=g.r1+hr+tr;   // לפחות שורת נתונים אחת, כמו ב-Excel
+        const ch=(el,nm)=>[...el.childNodes].filter(e=>e.nodeType===1&&e.localName===nm);
+        if(axis==='c'){const tc=ch(T,'tableColumns')[0],cl=tc?ch(tc,'tableColumn'):[];
+          if(tc&&cl.length===g0.c2-g0.c1+1){
+            if(n<0){for(let c=Math.max(at,g0.c1);c<=Math.min(at-n-1,g0.c2);c++)tc.removeChild(cl[c-g0.c1]);}
+            else if(at>g0.c1&&at<=g0.c2){let id=Math.max(0,...cl.map(e=>+e.getAttribute('id')||0));const used=new Set(cl.map(e=>(e.getAttribute('name')||'').toLowerCase()));
+              for(let k=0;k<n;k++){let nm,j=1;do nm='עמודה'+(j++);while(used.has(nm.toLowerCase()));used.add(nm);
+                const e=td.createElementNS(tc.namespaceURI,(tc.prefix?tc.prefix+':':'')+'tableColumn');e.setAttribute('id',++id);e.setAttribute('name',nm);tc.insertBefore(e,cl[at-g0.c1]);
+                if(hr)heads.push([g0.r1,at+k,nm]);}}
+            tc.setAttribute('count',ch(tc,'tableColumn').length);}}
+        T.setAttribute('ref',rangeStr(g));
+        const af=ch(T,'autoFilter')[0];
+        if(af){af.setAttribute('ref',rangeStr({...g,r2:g.r2-tr}));
+          if(axis==='c')for(const fc of ch(af,'filterColumn')){const ab=g0.c1+(+fc.getAttribute('colId')||0);if(n<0&&ab>=at&&ab<at-n){af.removeChild(fc);continue;}fc.setAttribute('colId',(ab>=at?ab+n:ab)-g.c1);}}
+        for(const e of [...td.getElementsByTagNameNS('*','sortCondition'),...td.getElementsByTagNameNS('*','sortState')]){const v=shiftRangeStr(e.getAttribute('ref')||'',axis,at,n);if(v)e.setAttribute('ref',v);else if(e.parentNode)e.parentNode.removeChild(e);}
+        put(files,tpath,ser(td));}}
+    // 6.10.7: טווחי הסדרות בתרשימים (<c:f>) שמצביעים על הגיליון הזה — בקבצי התרשימים ובתרשימים שנטענו לזיכרון
+    for(const p of [...files.keys()])if(/^xl\/charts\/[^/]+\.xml$/.test(p)&&!/\/(style|colors)\d*\.xml$/.test(p)){const s0=txt(files,p);if(!s0||!/:f>|<f>/.test(s0))continue;
+      let cd;try{cd=parseXml(s0);}catch(e){continue;}let chg=false;
+      for(const e of cd.getElementsByTagNameNS('*','f')){const nf=shiftFormula(e.textContent,name,false,axis,at,n);if(nf!==e.textContent){e.textContent=nf;chg=true;}}
+      if(chg)put(files,p,ser(cd));}
+    for(const s2 of X.st.sheets)for(const c of s2.charts||[])for(const sr of (c.model&&c.model.series)||[]){
+      if(sr.nameRef)sr.nameRef=shiftFormula(sr.nameRef,name,false,axis,at,n);
+      for(const d2 of [sr.cat,sr.val])if(d2&&d2.f)d2.f=shiftFormula(d2.f,name,false,axis,at,n);}
     if(axis==='r')sh.maxR=Math.max(0,sh.maxR+n);else sh.maxC=Math.max(0,sh.maxC+n);
+    for(const [r,c,v] of heads)putValue(sh,r,c,v);   // 6.10.7: כותרות לעמודות החדשות בטבלה
     X.structChanged=true;if(sh.g){sh.g.rows=0;sh.g.cols=0;}
   },true);
   select(X.act.r,X.act.c);
@@ -2244,11 +2284,24 @@ function sheetXml(si,ctx){
   const sh=X.st.sheets[si];const d=sh.doc.cloneNode(true),root=d.documentElement;
   const sd=kid(root,'sheetData')||root.appendChild(sNew(d,'sheetData'));while(sd.firstChild)sd.removeChild(sd.firstChild);
   const pfx=sd.prefix?sd.prefix+':':'';
-  for(const c of kids(root,'cols'))root.removeChild(c);
-  if(sh.cols.size){const ce=sNew(d,'cols');const list=[...sh.cols.entries()].sort((a,b)=>a[0]-b[0]);
-    let i=0;while(i<list.length){const [c0,v]=list[i];let j=i;while(j+1<list.length&&list[j+1][0]===list[j][0]+1&&JSON.stringify(list[j+1][1])===JSON.stringify(v))j++;
-      const a={min:c0+1,max:list[j][0]+1,width:(v.w!=null?+v.w.toFixed(4):+sh.defW.toFixed(4))};if(v.style)a.style=v.style;if(v.hidden)a.hidden=1;if(v.w!=null)a.customWidth=1;ce.append(sNew(d,'col',a));i=j+1;}
-    root.insertBefore(ce,sd);}
+  // 6.10.7: כל <col> נכתב עם התכונות המקוריות שלו; רק רוחב/הסתרה/סגנון שהשתנו מתעדכנים, וטווח מתפצל רק איפה שצריך.
+  // אם לא השתנה דבר, ה-<cols> המקורי נשאר כמו שהוא. max לא נחתך (עד 16384)
+  const colAt=v=>{const a={...(v.attrs||{})};let wNew=false;
+    if(v.w!=null){if(!(a.width!=null&&+a.width===v.w)){a.width=String(+v.w.toFixed(4));wNew=true;}}else if(!v.attrs)a.width=String(+sh.defW.toFixed(4));
+    if(v.hidden){if(!/^(1|true)$/.test(a.hidden||''))a.hidden='1';}else if(/^(1|true)$/.test(a.hidden||''))delete a.hidden;
+    if(v.style)a.style=String(v.style);else delete a.style;
+    if(v.custom!=null&&v.custom!=='')a.customWidth=String(v.custom);else if(wNew)a.customWidth='1';else delete a.customWidth;
+    return a;};
+  const runs=[];{const list=[...sh.cols.entries()].filter(e=>e[0]>=0&&e[0]<=16383).sort((a,b)=>a[0]-b[0]);
+    let i=0;while(i<list.length){const a=colAt(list[i][1]),k=JSON.stringify(a);let j=i;while(j+1<list.length&&list[j+1][0]===list[j][0]+1&&JSON.stringify(colAt(list[j+1][1]))===k)j++;
+      runs.push([list[i][0]+1,list[j][0]+1,k,a]);i=j+1;}}
+  const oldCols=kids(kid(root,'cols'),'col').map(e=>{const o={};for(const x of e.attributes)if(x.name!=='min'&&x.name!=='max')o[x.name]=x.value;return[+e.getAttribute('min'),+e.getAttribute('max'),JSON.stringify(o)];});
+  const same=kids(root,'cols').length===1&&oldCols.length===runs.length&&runs.every((r,i)=>r[0]===oldCols[i][0]&&r[1]===oldCols[i][1]&&r[2]===oldCols[i][2]);
+  if(!same){for(const c of kids(root,'cols'))root.removeChild(c);
+    if(runs.length){const ce=sNew(d,'cols');for(const [mn,mx,,a] of runs)ce.append(sNew(d,'col',{min:mn,max:mx,...a}));root.insertBefore(ce,sd);}}
+  // 6.10.7: tablePart שהקשר שלו כבר לא קיים (טבלה שנמחקה עם השורות, ואז "בטל") לא נכתב — אחרת הקובץ פגום
+  const tps=kid(root,'tableParts');if(tps){const ids=new Set(rels(X.st.files,sh.path).map(r=>r.id));for(const p of kids(tps,'tablePart'))if(!ids.has(p.getAttributeNS(NS.r,'id')))tps.removeChild(p);
+    const tn=kids(tps,'tablePart').length;if(tn)tps.setAttribute('count',tn);else root.removeChild(tps);}
   for(const m of kids(root,'mergeCells'))root.removeChild(m);
   if(sh.merges.length){const me=sNew(d,'mergeCells',{count:sh.merges.length});for(const m of sh.merges)me.append(sNew(d,'mergeCell',{ref:rangeStr(m)}));
     const after=kids(root).find(e=>SHEET_AFTER_MERGE.includes(e.localName));root.insertBefore(me,after||null);}
@@ -2290,13 +2343,29 @@ function sheetXml(si,ctx){
   }
   return s.replace(/<((?:\w+:)?)sheetData\s*\/>/,(m,p)=>`<${p}sheetData>${x}</${p}sheetData>`);
 }
+// 6.10.7: פונקציות "חדשות" נשמרות בקובץ עם הקידומת _xlfn. (בלעדיה Excel מציג ‎#NAME?‎). FILTER ו-SORT גם עם _xlws.
+const XLFN=['ACOT','ACOTH','AGGREGATE','ARABIC','BASE','BETA.DIST','BETA.INV','BINOM.DIST','BINOM.DIST.RANGE','BINOM.INV','BITAND','BITLSHIFT','BITOR','BITRSHIFT','BITXOR',
+  'CEILING.MATH','CEILING.PRECISE','CHISQ.DIST','CHISQ.DIST.RT','CHISQ.INV','CHISQ.INV.RT','CHISQ.TEST','COMBINA','CONCAT','CONFIDENCE.NORM','CONFIDENCE.T','COT','COTH',
+  'COVARIANCE.P','COVARIANCE.S','CSC','CSCH','DAYS','DECIMAL','ENCODEURL','ERF.PRECISE','ERFC.PRECISE','EXPON.DIST','F.DIST','F.DIST.RT','F.INV','F.INV.RT','F.TEST','FILTERXML',
+  'FLOOR.MATH','FLOOR.PRECISE','FORECAST.ETS','FORECAST.ETS.CONFINT','FORECAST.ETS.SEASONALITY','FORECAST.ETS.STAT','FORECAST.LINEAR','FORMULATEXT','GAMMA','GAMMA.DIST',
+  'GAMMA.INV','GAMMALN.PRECISE','GAUSS','HYPGEOM.DIST','IFNA','IFS','IMCOSH','IMCOT','IMCSC','IMCSCH','IMSEC','IMSECH','IMSINH','IMTAN','ISFORMULA','ISOWEEKNUM',
+  'LOGNORM.DIST','LOGNORM.INV','MAXIFS','MINIFS','MODE.MULT','MODE.SNGL','MUNIT','NEGBINOM.DIST','NETWORKDAYS.INTL','NORM.DIST','NORM.INV','NORM.S.DIST','NORM.S.INV',
+  'NUMBERVALUE','PDURATION','PERCENTILE.EXC','PERCENTILE.INC','PERCENTRANK.EXC','PERCENTRANK.INC','PERMUTATIONA','PHI','POISSON.DIST','QUARTILE.EXC','QUARTILE.INC',
+  'RANK.AVG','RANK.EQ','RRI','SEC','SECH','SHEET','SHEETS','SKEW.P','STDEV.P','STDEV.S','SWITCH','T.DIST','T.DIST.2T','T.DIST.RT','T.INV','T.INV.2T','T.TEST','TEXTJOIN',
+  'UNICHAR','UNICODE','VAR.P','VAR.S','WEBSERVICE','WEIBULL.DIST','WORKDAY.INTL','XOR','Z.TEST',
+  'FILTER','SORT','SORTBY','UNIQUE','SEQUENCE','RANDARRAY','XLOOKUP','XMATCH','LET','LAMBDA','SINGLE','ANCHORARRAY','TEXTBEFORE','TEXTAFTER','TEXTSPLIT','VSTACK','HSTACK',
+  'TOCOL','TOROW','WRAPROWS','WRAPCOLS','TAKE','DROP','CHOOSEROWS','CHOOSECOLS','EXPAND','ARRAYTOTEXT','VALUETOTEXT','BYROW','BYCOL','MAP','REDUCE','SCAN','MAKEARRAY',
+  'ISOMITTED','IMAGE','GROUPBY','PIVOTBY','PERCENTOF','REGEXTEST','REGEXEXTRACT','REGEXREPLACE','TRIMRANGE'];
+const XLFN_RE=new RegExp('(?<![\\w.])('+XLFN.map(s=>s.replace(/\./g,'\\.')).join('|')+')(?=\\s*\\()','gi');
+const xlfn=f=>String(f).split(/("(?:[^"]|"")*")/).map((p,i)=>i%2?p:p.replace(XLFN_RE,(m,n)=>{n=n.toUpperCase();return(n==='FILTER'||n==='SORT'?'_xlfn._xlws.':'_xlfn.')+n;})
+  .replace(/(?<![\w.])_xlfn\.(FILTER|SORT)(?=\s*\()/gi,(m,n)=>'_xlfn._xlws.'+n.toUpperCase())).join('');
 function cellXml(c,si,pfx,ctx){
   if(!c.mod&&c.el&&!c.wasShared&&!(c.el.getElementsByTagNameNS(S,'f')[0]&&c.el.getElementsByTagNameNS(S,'f')[0].getAttribute('t')==='shared'))
     return ser(c.el).replace(/ xmlns(:\w+)?="[^"]*"/g,'');
   const r=refOf(c.r,c.c);let a=`r="${r}"`;if(c.s)a+=` s="${c.s}"`;
   if(c.f){
     let v=X.calc.value(si,c.r,c.c);if(v===undefined)v=c.v;
-    const f=`<${pfx}f${c.array?` t="array" ref="${c.array}"`:''}>${esc(c.f)}</${pfx}f>`;
+    const f=`<${pfx}f${c.array?` t="array" ref="${c.array}"`:''}>${esc(xlfn(c.f))}</${pfx}f>`;
     if(v===null||v===undefined)return`<${pfx}c ${a}>${f}</${pfx}c>`;
     if(isErr(v))return`<${pfx}c ${a} t="e">${f}<${pfx}v>${esc(v.e)}</${pfx}v></${pfx}c>`;
     if(typeof v==='boolean')return`<${pfx}c ${a} t="b">${f}<${pfx}v>${v?1:0}</${pfx}v></${pfx}c>`;
@@ -2324,7 +2393,7 @@ async function buildXlsx(){
   st.sheets.forEach((sh,i)=>{if(sh.dirty)put(files,sh.path,sheetXml(i,ctx));});
   if(newStrs.length){
     let s=sst.doc?ser(sst.doc):XML_HEAD+`<sst xmlns="${S}" count="0" uniqueCount="0"></sst>`;
-    const add=newStrs.map(t=>`<si><t xml:space="preserve">${esc(t).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'')}</t></si>`).join('');
+    const add=newStrs.map(t=>`<si><t xml:space="preserve">${esc(t)}</t></si>`).join('');
     s=/<sst\b[^>]*\/>\s*$/.test(s)?s.replace(/<sst\b([^>]*)\/>\s*$/,(m,a)=>`<sst${a}>${add}</sst>`):s.replace(/<\/sst>\s*$/,()=>add+'</sst>');   // 6.8: as a function: typed text with "$&" or "$1" was read as a replacement pattern and broke the file
     const n=sst.list.length+newStrs.length;s=s.replace(/uniqueCount="\d+"/,`uniqueCount="${n}"`);if(!/uniqueCount=/.test(s))s=s.replace(/<sst\b/,`<sst uniqueCount="${n}"`);
     put(files,sst.path,s);
@@ -2908,8 +2977,8 @@ function aiApply(actions){
       else if(op==='clear'){const g=aiRange(a.range);if(!g){skipped.push(op);continue;}const sh=cur();
         one(()=>{for(const cell of [...sh.cells.values()])if(cell.r>=g.r1&&cell.r<=g.r2&&cell.c>=g.c1&&cell.c<=g.c2){if(a.formats){cell.s=0;}if(a.values!==false){cell.v=null;cell.f=null;cell.t='n';delete cell.ast;}cell.mod=true;}X.st.st.css=null;});done.push(op);}
       else if(op==='direction'||op==='rtl'){const sh=cur();sh.rtl=a.rtl!==undefined?!!a.rtl:a.dir!=='ltr';sh.viewDirty=true;touch();done.push(op);}
-      else if(op==='addsheet'||op==='newsheet'){const back=X.si;addSheet();const sh=cur();if(a.name&&!X.st.sheets.some(s=>s!==sh&&s.name===a.name)){sh.name=String(a.name).slice(0,31);sh.el.setAttribute('name',sh.name);X.wbDirty=true;}X.si=back;X.sel={r1:0,c1:0,r2:0,c2:0};X.act={r:0,c:0};buildTabs();done.push(op);}
-      else if(op==='renamesheet'){const sh=a.from?X.st.sheets.find(s=>s.name===a.from):cur();const nm=String(a.name||'').replace(/[\\\/?*\[\]:]/g,'').slice(0,31);
+      else if(op==='addsheet'||op==='newsheet'){const back=X.si;addSheet();const sh=cur();if(a.name&&!X.st.sheets.some(s=>s!==sh&&s.name===a.name)){sh.name=String(a.name).replace(/[\\\/?*\[\]:\u0000-\u001F]/g,'').slice(0,31)||sh.name;/* 6.10.7: בלי תווים אסורים ותווי בקרה */sh.el.setAttribute('name',sh.name);X.wbDirty=true;}X.si=back;X.sel={r1:0,c1:0,r2:0,c2:0};X.act={r:0,c:0};buildTabs();done.push(op);}
+      else if(op==='renamesheet'){const sh=a.from?X.st.sheets.find(s=>s.name===a.from):cur();const nm=String(a.name||'').replace(/[\\\/?*\[\]:\u0000-\u001F]/g,'').slice(0,31);/* 6.10.7: גם תווי בקרה */
         if(!sh||!nm||X.st.sheets.some(s=>s!==sh&&s.name===nm)){skipped.push(op);continue;}sh.name=nm;sh.el.setAttribute('name',nm);X.wbDirty=true;sh.dirty=true;X.dirty=true;buildTabs();done.push(op);}
       else if(op==='select'||op==='goto'){const g=aiRange(a.range);if(g){X.sel=g;X.act={r:g.r1,c:g.c1};done.push(op);}}
       else skipped.push(op||'?');

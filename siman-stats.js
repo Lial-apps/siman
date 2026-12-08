@@ -35,6 +35,16 @@ function tooMany(ip) {
   const n = (hits.get(ip) || 0) + 1; hits.set(ip, n);
   return n > 120;
 }
+// 6.10.7: השוואת מפתח בזמן קבוע, ו-10 ניסיונות שגויים לכתובת בשעה. אין כאן KV, לכן הספירה בזיכרון
+// של המופע בלבד (הגנה חלקית); ההגנה המלאה היא ב-siman-register (KV).
+const sameText = (a, b) => { a = String(a || ''); b = String(b || ''); if (!a || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+const keyFails = new Map(); let keyFailsHour = 0;
+function failsOf(ip, add) {
+  const h = Math.floor(Date.now() / 36e5);
+  if (h !== keyFailsHour || keyFails.size > 20000) { keyFails.clear(); keyFailsHour = h; }
+  const n = (keyFails.get(ip) || 0) + (add ? 1 : 0); if (add) keyFails.set(ip, n);
+  return n;
+}
 
 export default {
   async fetch(req, env) {
@@ -65,7 +75,9 @@ export default {
 
     // the summary for the admin panel (the same ADMIN_KEY as siman-register)
     if (url.pathname === '/summary' && req.method === 'POST') {
-      if (!env.ADMIN_KEY || !body || body.key !== env.ADMIN_KEY) return json({ error: 'forbidden' }, 403);
+      const kip = req.headers.get('CF-Connecting-IP') || 'unknown';
+      if (failsOf(kip, false) >= 10) return json({ error: 'too many' }, 429);
+      if (!env.ADMIN_KEY || !body || !sameText(body.key, env.ADMIN_KEY)) { failsOf(kip, true); return json({ error: 'forbidden' }, 403); }
       const today = day(), d7 = day(new Date(Date.now() - 6 * 864e5)), d30 = day(new Date(Date.now() - 29 * 864e5));
       const one = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).first()) || {};
       const all = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).all()).results || [];

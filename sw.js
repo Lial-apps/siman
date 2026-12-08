@@ -1,10 +1,11 @@
 // סימן — service worker: works offline, picks up new versions automatically
-const CACHE = 'siman-v158'; // 6.10.6 — the Claude-chat translation opens in the Claude app (or the browser), with the text already written in the chat
+const CACHE = 'siman-v159'; // 6.10.7 — תיקונים מהביקורת: השחרה, PDF נעול, גופנים, טיוטות, Excel, Word, תרגום, שרתים
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './pdf.min.js', './pdf.worker.min.js',
   './pdf-lib.min.js', './fontkit.umd.min.js', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './jszip.min.js', './pptxgen.min.js', './office.js', './office-edit.js', './word-editor.js', './excel-editor.js', './docx-preview.min.js', './html2canvas.min.js', './xlsx.mini.min.js', './font-secular-he.woff2', './font-secular-lat.woff2', './send.js', './siman-plus.js', './siman-guard.js', './siman-media.js', './ppt-editor.js', './office-ai.js', './office-translate.js', './a11y.js', './admin-panel.js', './font-rubik-400.ttf', './font-rubik-700.ttf', './font-alef-400.ttf', './font-alef-700.ttf', './siman-phone.css', './siman-phone.js', './siman-voice.js', './siman-asr-worker.js', './transformers.min.js', './siman-back.js', './siman-v7.css', './siman-v7.js', './siman-scan.js', './siman-merge.js', './siman-ux.js', './siman-nb.css', './siman-nb.js', './siman-ink.css', './siman-ink.js', './font-amatic-he.woff2', './font-amatic-lat.woff2', './font-amatic-cyr.woff2', './font-assistant-he.woff2', './font-assistant-lat.woff2', './siman-fill.js', './siman-pro.js', './siman-convert.js', './siman-home.js', './xl-charts.js'];
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // 6.10.7: ההתקנה מורידה כל קובץ מהשרת עצמו ולא ממטמון הדפדפן, כדי שגרסה חדשה לא תישמר עם קבצים ישנים
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
   // only the app's own old versions are removed: the transcription engine (transformers-cache, ~165MB) stays
@@ -58,7 +59,8 @@ self.addEventListener('fetch', e => {
   }
   const isPage = req.mode === 'navigate' || /\/(index\.html)?$/.test(path);
   // the app's own code: always the newest version when online, so an upload shows up on the next refresh
-  const isAppCode = /\/(siman-guard|office|office-edit|word-editor|excel-editor|siman-register|send|siman-plus|ppt-editor|a11y|office-ai|office-translate|siman-voice|siman-asr-worker|siman-back|siman-scan|siman-merge|siman-ux|siman-fill|siman-convert|siman-pro|siman-home|admin-panel|siman-media|siman-ai|siman-share|xl-charts)\.js$/.test(path) || /\/siman-(phone|v7|nb)\.(css|js)$/.test(path);
+  // 6.10.7: גם קובצי הדיו (siman-ink) וקובצי json (רשימת מנועי התמלול) תמיד מהרשת קודם. הוסרו שמות של קובצי שרת שהדף לא טוען
+  const isAppCode = /\/(siman-guard|office|office-edit|word-editor|excel-editor|send|siman-plus|ppt-editor|a11y|office-ai|office-translate|siman-voice|siman-asr-worker|siman-back|siman-scan|siman-merge|siman-ux|siman-fill|siman-convert|siman-pro|siman-home|admin-panel|siman-media|xl-charts)\.js$/.test(path) || /\/siman-(phone|v7|nb|ink)\.(css|js)$/.test(path) || /\.json$/.test(path);
   if (isAppCode) {
     e.respondWith(fresh(req, req, e).then(r => { if (r.ok) { const copy = r.clone(); e.waitUntil(caches.open(CACHE).then(c => c.put(req, copy))); } return r; })
       .catch(() => caches.match(req, { ignoreSearch: true }).then(h => h || fetch(req))));

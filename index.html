@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.6">סימן</b><span class="ver">6.10.6</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.7">סימן</b><span class="ver">6.10.7</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -1896,7 +1896,7 @@ async function openFile(file,handle){
     if(S.hasForm&&!S.office)toast('יש בקובץ שדות טופס. לחצו עליהם כדי למלא');
     // 5.9.6: a PDF locked against changes opens for reading, but a saved copy may come out damaged: the user is told now, not after saving
     try{const tail=new TextDecoder('latin1').decode(bytes.subarray(Math.max(0,bytes.length-262144)));
-      if(!S.office&&/\/Encrypt\s/.test(tail))setTimeout(()=>toast('הקובץ נעול לשינויים על ידי מי שיצר אותו. אפשר לקרוא ולמלא, אבל אם העותק השמור יוצא פגום: מדפיסים אותו ל-PDF ופותחים את ההדפסה'),2800);}catch(_){}
+      if(!S.office&&/\/Encrypt\s/.test(tail))setTimeout(()=>toast('הקובץ נעול לשינויים על ידי מי שיצר אותו. אפשר לקרוא, למלא ולחתום, והעותק השמור ייבנה מתמונות של העמודים'),2800);}catch(_){} // 6.10.7: הודעה חדשה, השמירה בונה קובץ לא מוצפן
     fitWidth();
     // 5.9.6: the places to fill in a form are found by themselves (siman-fill.js), without holding the file back
     if(window.SIMAN_FILL&&(!S.office||S.office.kind==='docx'))setTimeout(()=>SIMAN_FILL.run().catch(e=>console.warn('fill',e)),0);
@@ -2446,20 +2446,22 @@ async function applyFormValues(doc){
    Removed text is replaced by an equivalent position move, so the rest of the line
    stays exactly where it was. Text the engine can't measure is made invisible
    (and still covered), never left visible. ===== */
-function removeTextInRects(L,doc,pageIndex,rects){
+function removeTextInRects(L,doc,pageIndex,rects,zone){
   const{PDFName,PDFArray,PDFDict,PDFNumber,PDFRef,decodePDFRawStream}=L;
   const page=doc.getPages()[pageIndex],node=page.node,ctx=doc.context;
-  const res={removed:0,hidden:0};
+  // 6.10.7: failed = הדף לא נקרא; xobj / img = Form XObject או תמונה מתחת למלבן (zone), שלא נמחקים כאן
+  const res={removed:0,hidden:0,failed:false,xobj:0,img:0};zone=zone||rects;
   if(!rects.length)return res;
   const lookup=o=>o instanceof PDFRef?ctx.lookup(o):o;
   let contents=lookup(node.get(PDFName.of('Contents')));if(!contents)return res;
   const streams=contents instanceof PDFArray?contents.asArray().map(lookup):[contents];
   const parts=[];
-  for(const st of streams){try{parts.push(st instanceof L.PDFRawStream?decodePDFRawStream(st).decode():st.getUnencodedContents());}catch(e){return res;}}
+  for(const st of streams){try{parts.push(st instanceof L.PDFRawStream?decodePDFRawStream(st).decode():st.getUnencodedContents());}catch(e){res.failed=true;return res;}}
   let total=parts.reduce((t,p)=>t+p.length+1,0);const src=new Uint8Array(total);let o=0;for(const p of parts){src.set(p,o);o+=p.length;src[o++]=10;}
   // ---- fonts on this page ----
   const resources=node.Resources?node.Resources():lookup(node.get(PDFName.of('Resources')));
   const fontDict=resources&&lookup(resources.get(PDFName.of('Font')));
+  const xoDict=resources&&lookup(resources.get(PDFName.of('XObject')));
   const fontCache={};
   const num=x=>{x=lookup(x);return x instanceof PDFNumber?x.asNumber():(x&&x.asNumber?x.asNumber():0);};
   function fontInfo(name){
@@ -2529,6 +2531,9 @@ function removeTextInRects(L,doc,pageIndex,rects){
   let gs={ctm:I,font:null,fs:0,Tc:0,Tw:0,Tz:100,TL:0,Ts:0,Tr:0};const stack=[];
   let Tm=I,Tlm=I;
   const inside=(x,y)=>rects.some(r=>x>=r[0]-1&&x<=r[2]+1&&y>=r[1]-1&&y<=r[3]+1);
+  // 6.10.7: האם התיבה b (במרחב של המטריצה m) נוגעת באחד המלבנים
+  const over=(m,b)=>{const p=[pt(m,b[0],b[1]),pt(m,b[2],b[1]),pt(m,b[0],b[3]),pt(m,b[2],b[3])],xs=p.map(q=>q[0]),ys=p.map(q=>q[1]);
+    const X0=Math.min(...xs),X1=Math.max(...xs),Y0=Math.min(...ys),Y1=Math.max(...ys);return zone.some(r=>X0<r[2]&&X1>r[0]&&Y0<r[3]&&Y1>r[1]);};
   const edits=[]; // {s,e,txt}
   const fmt=v=>(Math.round(v*1000)/1000).toString();
   // measure one string, advance Tm; returns {adv (text space), hit, ok}
@@ -2592,6 +2597,7 @@ function removeTextInRects(L,doc,pageIndex,rects){
       case 'Tm':if(nums.length===6){Tlm=nums.slice();Tm=Tlm;}break;
       case 'T*':Tlm=mul([1,0,0,1,0,-gs.TL],Tlm);Tm=Tlm;break;
       case 'BI':{ // inline image: skip to EI
+        if(over(gs.ctm,[0,0,1,1]))res.img++; // 6.10.7
         while(i<n-2&&!(isWS(src[i])&&src[i+1]===69&&src[i+2]===73&&(i+3>=n||isWS(src[i+3])||isDelim(src[i+3]))))i++;i+=3;break;}
       case "'":case '"':case 'Tj':{
         let pre='';
@@ -2616,6 +2622,14 @@ function removeTextInRects(L,doc,pageIndex,rects){
         if(hiddenAll){edits.push({s:s0,e:tok.e,txt:`3 Tr ${String.fromCharCode(...src.subarray(arr.s,arr.e))} TJ ${fmt(gs.Tr)} Tr`});res.hidden++;}
         else if(changed)edits.push({s:s0,e:tok.e,txt:`[${out.join(' ')}] TJ`});
         break;}
+      case 'Do':{ // 6.10.7: טקסט בתוך Form XObject ותמונות לא נמחקים כאן: רק נספרים, והעמוד יישמר כתמונה
+        const nm=a.find(x=>x.k==='name');let xo=null;try{xo=nm&&xoDict&&lookup(xoDict.get(PDFName.of(nm.v)));}catch(_){}
+        if(!xo||!xo.dict)break;const st=String(xo.dict.get(PDFName.of('Subtype')));let m=gs.ctm,bb=[0,0,1,1];
+        if(st==='/Form'){const mx=lookup(xo.dict.get(PDFName.of('Matrix')));if(mx instanceof PDFArray&&mx.size()===6)m=mul(mx.asArray().map(num),m);
+          const b=lookup(xo.dict.get(PDFName.of('BBox')));bb=b instanceof PDFArray&&b.size()===4?b.asArray().map(num):null;}
+        else if(st!=='/Image')break;
+        if(!bb||over(m,bb)){if(st==='/Form')res.xobj++;else res.img++;}
+        break;}
     }
   }
   if(!edits.length)return res;
@@ -2627,6 +2641,49 @@ function removeTextInRects(L,doc,pageIndex,rects){
   const ref=ctx.register(ctx.flateStream(outB));
   node.set(PDFName.of('Contents'),ref);
   return res;
+}
+// 6.10.7: עמוד כתמונת JPEG, והמלבנים השחורים צרובים בפיקסלים (r[4] = צבע המילוי). כך מה שמתחתם לא נשאר בקובץ
+async function rasterPage(P,rects,mode){
+  const pg=P.page,v1=pg.getViewport({scale:1,rotation:0});
+  const vp=pg.getViewport({scale:Math.min(2,3000/Math.max(v1.width,v1.height)),rotation:0});
+  const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
+  const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
+  await pg.render({canvasContext:g,viewport:vp,annotationMode:mode}).promise;
+  for(const r of rects){const[a,b]=vp.convertToViewportPoint(r[0],r[1]),[d,e]=vp.convertToViewportPoint(r[2],r[3]);
+    g.fillStyle=r[4]||'#000';g.fillRect(Math.min(a,d)-1,Math.min(b,e)-1,Math.abs(d-a)+2,Math.abs(e-b)+2);}
+  const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.85));c.width=c.height=0;
+  if(!blob)throw new Error('raster');
+  return new Uint8Array(await blob.arrayBuffer());
+}
+// 6.10.7: מחליף את תוכן העמוד בתמונה (הקישורים ושדות הטופס של העמוד נשארים)
+async function rasterInto(doc,pi,P,rects){
+  const jpg=await rasterPage(P,rects,pdfjs.AnnotationMode.DISABLE);
+  const{PDFName}=PDFLib,pg=doc.getPage(pi),[x0,y0,x1,y1]=P.page.view;
+  pg.node.set(PDFName.of('Contents'),doc.context.obj([]));pg.node.set(PDFName.of('Resources'),doc.context.obj({Font:{},XObject:{},ExtGState:{}}));
+  pg.drawImage(await doc.embedJpg(jpg),{x:x0,y:y0,width:x1-x0,height:y1-y0});
+}
+// 6.10.7: קובץ מוצפן (נעול בסיסמת בעלים): pdf-lib משאיר את ההצפנה, ומה שנוסף נקרא כג'יבריש. pdf.js כבר פתח
+// את ההצפנה להצגה, ולכן בונים קובץ חדש ולא מוצפן מתמונות העמודים (עם ערכי הטופס), ועליו מציירים את הסימונים
+async function rasterDoc(red){
+  const out=await PDFLib.PDFDocument.create();
+  for(const P of S.pages){
+    const jpg=await rasterPage(P,red[P.i-1]||[],pdfjs.AnnotationMode.ENABLE_STORAGE),[x0,y0,x1,y1]=P.page.view;
+    const pg=out.addPage([x1-x0,y1-y0]);pg.setMediaBox(x0,y0,x1-x0,y1-y0);
+    pg.drawImage(await out.embedJpg(jpg),{x:x0,y:y0,width:x1-x0,height:y1-y0});
+    if(P.page.rotate)pg.setRotation(PDFLib.degrees(P.page.rotate));
+  }
+  return out;
+}
+// 6.10.7: pdf-lib כותב לקובץ גם עצמים שאף אחד לא מפנה אליהם: התוכן הישן של עמוד אחרי מחיקה, התמונה הסרוקה
+// המקורית אחרי שהעמוד נשמר כתמונה. כך הטקסט "שנמחק" נשאר בקובץ. כל עצם שלא מגיעים אליו מהשורש נמחק
+function dropUnused(doc){
+  const{PDFRef,PDFDict,PDFArray,PDFStream}=PDFLib,ctx=doc.context,seen=new Set(),T=ctx.trailerInfo;
+  const st=[T.Root,T.Info,T.Encrypt].filter(Boolean);
+  while(st.length){let o=st.pop();
+    if(o instanceof PDFRef){const k=o.toString();if(seen.has(k))continue;seen.add(k);o=ctx.lookup(o);}
+    if(o instanceof PDFStream)o=o.dict;
+    if(o instanceof PDFDict)for(const[,v]of o.entries())st.push(v);else if(o instanceof PDFArray)st.push(...o.asArray());}
+  for(const[r]of ctx.enumerateIndirectObjects())if(!seen.has(r.toString()))ctx.delete(r);
 }
 
 
@@ -2646,27 +2703,45 @@ function drawAligned(pg,line,o){
 }
 async function buildPdf(){
   const{PDFDocument,BlendMode,LineCapStyle}=PDFLib;
-  const doc=await PDFDocument.load(S.bytes,{ignoreEncryption:true});
+  let doc=await PDFDocument.load(S.bytes,{ignoreEncryption:true});
+  // 1) really remove the original text under edited paragraphs and redactions
+  const rm={},red={};
+  for(const a of S.anns){
+    if(a.type==='edit')(rm[a.page]=rm[a.page]||[]).push(...a.rects);
+    if(a.type==='redact'){const r=[Math.min(a.x1,a.x2),Math.min(a.y1,a.y2),Math.max(a.x1,a.x2),Math.max(a.y1,a.y2)];
+      (rm[a.page]=rm[a.page]||[]).push(r);(red[a.page]=red[a.page]||[]).push([...r,a.fill||'#000']);}
+  }
+  S.lastRemoval={removed:0,hidden:0,raster:[],left:0,locked:false};
+  // 6.10.7: קובץ מוצפן נבנה מחדש מתמונות העמודים (המלבנים צרובים בהן), כי תוכן חדש בו נקרא כג'יבריש
+  if(doc.isEncrypted){doc=await rasterDoc(red);S.lastRemoval.locked=true;}
+  else{
+    await applyFormValues(doc);
+    for(const pi of Object.keys(rm)){let r={failed:true};try{r=removeTextInRects(PDFLib,doc,+pi,rm[pi],red[pi]||[]);S.lastRemoval.removed+=r.removed;S.lastRemoval.hidden+=r.hidden;}catch(e){console.warn('remove',e);}
+      // 6.10.7: מתחת למלבן שחור יש תמונה (דף סרוק), טקסט בתוך Form XObject, טקסט שרק הוסתר, או שהדף לא נקרא:
+      // העמוד נשמר כתמונה עם המלבנים צרובים, אחרת המקור נשאר בקובץ מתחת לפס השחור
+      if(red[pi]&&(r.failed||r.hidden||r.xobj||r.img)){
+        try{await rasterInto(doc,+pi,S.pages[+pi],red[pi]);S.lastRemoval.raster.push(+pi+1);S.lastRemoval.hidden-=r.hidden||0;}catch(e){console.warn('raster',e);S.lastRemoval.left++;}}
+    }
+    if(Object.keys(rm).length)try{dropUnused(doc);}catch(e){console.warn('drop',e);if(Object.keys(red).length)S.lastRemoval.left++;} // 6.10.7
+  }
   const fontEmb={};
   const getFont=async(k,b)=>{const key=(k||'alef')+(b?'-b':'');
     if(!fontEmb[key]){doc.registerFontkit(fontkit);
       try{fontEmb[key]=await doc.embedFont(await fontBytes(k,b),{subset:true});}
       catch(e){console.warn('font fallback',k,e);fontEmb[key]=await doc.embedFont(await alefBytes(b),{subset:true});}}
     return fontEmb[key];};
-  await applyFormValues(doc);
-  // 1) really remove the original text under edited paragraphs and redactions
-  const rm={};
-  for(const a of S.anns){
-    if(a.type==='edit')(rm[a.page]=rm[a.page]||[]).push(...a.rects);
-    if(a.type==='redact')(rm[a.page]=rm[a.page]||[]).push([Math.min(a.x1,a.x2),Math.min(a.y1,a.y2),Math.max(a.x1,a.x2),Math.max(a.y1,a.y2)]);
-  }
-  S.lastRemoval={removed:0,hidden:0};
-  for(const pi of Object.keys(rm)){try{const r=removeTextInRects(PDFLib,doc,+pi,rm[pi]);S.lastRemoval.removed+=r.removed;S.lastRemoval.hidden+=r.hidden;}catch(e){console.warn('remove',e);}}
+  // 6.10.7: גופן שחסרות בו אותיות של הטקסט (קירילית, ערבית): עוברים ל-rubik, שיש בו אותן
+  const csets={},cset=(key,f)=>{if(!(key in csets)){try{csets[key]=new Set(f.getCharacterSet());}catch(_){csets[key]=null;}}return csets[key];};
+  const fitFont=async(k,b,t)=>{const f=await getFont(k,b);if(k==='rubik')return f;
+    const st=cset((k||'alef')+(b?'-b':''),f);const miss=st?[...String(t||'')].filter(c=>!/[\s\p{Cf}]/u.test(c)&&!st.has(c.codePointAt(0))):[];
+    if(!miss.length)return f;const rb=await getFont('rubik',b),sr=cset('rubik'+(b?'-b':''),rb);
+    return !sr||miss.every(c=>sr.has(c.codePointAt(0)))?rb:f;};
   const pages=doc.getPages();
   // 2) invisible text for OCR'd pages, so the saved file is searchable and copyable
   for(const P of S.pages){
     if(!P.ocr||!P.lines)continue;const pg=pages[P.i-1];if(!pg)continue;
-    const f=await getFont('alef',false);
+    // 6.10.7: הגופן נבחר לפי כל הטקסט של העמוד (קירילית / ערבית -> rubik)
+    const f=await fitFont('alef',false,P.lines.map(L=>L.text).join(' '));
     pg.pushOperators(PDFLib.pushGraphicsState(),PDFLib.setTextRenderingMode(PDFLib.TextRenderingMode.Invisible));
     for(const L of P.lines){
       if(S.anns.some(a=>a.type==='edit'&&a.page===P.i-1&&a.rects.some(r=>Math.abs(r[0]-L.x0)<.5&&Math.abs(r[1]-L.y0)<.5)))continue;
@@ -2693,7 +2768,7 @@ async function buildPdf(){
     }else if(a.type==='edit'){
       for(const r of a.rects)pg.drawRectangle({x:r[0]-1,y:r[1]-1,width:r[2]-r[0]+2,height:r[3]-r[1]+2,color:hexRgb(a.bg)});
       if(a.text.trim()){
-        const f=await getFont(a.font,a.bold),w=a.x1-a.x0;let k=0;
+        const f=await fitFont(a.font,a.bold,a.text),w=a.x1-a.x0;let k=0; // 6.10.7: fitFont
         for(const para of a.text.split('\n')){
           // a single original line stays a single line (no wrapping), like in the source
           const lines=a.rects.length===1&&!a.wrap?[para]:wrapLines(para,f,a.size,w);const dir=paraDir(para,a.dir);
@@ -2710,7 +2785,7 @@ async function buildPdf(){
       const[x,y]=vp1.convertToPdfPoint(bx,by+a.h); // image origin = its bottom-left corner on screen
       pg.drawImage(im,{x,y,width:a.w,height:a.h,rotate:PDFLib.degrees(vp1.rotation||0)});
     }else if(a.type==='text'&&a.text.trim()){
-      const font=await getFont(a.font,a.bold);
+      const font=await fitFont(a.font,a.bold,a.text); // 6.10.7: fitFont
       const size=a.size,LH=size*1.35;
       const asc=font.heightAtSize(size,{descender:false}),full=font.heightAtSize(size);
       const lines=wrapLines(a.text,font,size,a.w);
@@ -2765,15 +2840,21 @@ const STALE_MSG='הקובץ השתנה בדיסק מאז שנפתח (למשל ב
 // the file is open in another program (Acrobat, Edge, Word…) or sits in a place that can't be changed
 const isLocked=e=>!!e&&(e.name==='NoModificationAllowedError'||e.name==='InvalidModificationError'||/modifications are not allowed|not allowed to modify/i.test(e.message||''));
 const LOCKED_MSG='הקובץ פתוח כרגע בתוכנה אחרת (למשל Acrobat או הדפדפן), או שהוא בתיקייה שאי אפשר לשנות. אפשר לשמור אותו בשם אחר';
-const removalNote=()=>S.lastRemoval&&S.lastRemoval.hidden?` (${S.lastRemoval.hidden} קטעים הוסתרו ולא נמחקו לגמרי)`:'';
+// 6.10.7: גם עמודים שנשמרו כתמונה, קובץ מוצפן, ואזהרה כשתוכן מתחת לפס השחור אולי נשאר בקובץ
+const removalNote=()=>{const R=S.lastRemoval;if(!R)return '';let t='';
+  if(R.locked)t+=' (הקובץ המקורי מוצפן, ולכן העמודים נשמרו כתמונות)';
+  if(R.raster&&R.raster.length)t+=` (${R.raster.length>1?'עמודים':'עמוד'} ${R.raster.join(', ')} נשמר כתמונה, כדי שמה שמתחת לפס השחור יימחק באמת)`;
+  if(R.hidden)t+=` (${R.hidden} קטעים הוסתרו ולא נמחקו לגמרי)`;
+  if(R.left)t+=`. שימו לב: ב-${R.left} עמודים ייתכן שמה שמתחת לפס השחור עדיין נמצא בקובץ`;
+  return t;};
+let saving=false; // 6.10.7: שמירה אחת בכל פעם (Ctrl+S פעמיים)
 async function savePdf(saveAs,asPdf){
-  if(!S.bytes)return;
+  if(!S.bytes||saving)return;
   if(S.office&&!asPdf){openFmt(saveAs);return;}
   document.activeElement&&document.activeElement.blur&&document.activeElement.blur();
-  busy(true,'שומר…');
+  busy(true,'שומר…');saving=true;
   try{
     const out=await buildPdf();
-    busy(false);
     let locked=false,stale=false;
     if(FS&&S.handle&&!saveAs){
       try{await writeHandle(S.handle,out);setDirty(false);toast('נשמר: '+S.name+removalNote());return;}
@@ -2784,11 +2865,12 @@ async function savePdf(saveAs,asPdf){
         else throw e;
       }
     }
+    busy(false); // 6.10.7: המסך נשאר חסום עד סוף הכתיבה לקובץ; נפתח רק לפני חלון השמירה
     const name=(S.handle&&!locked)||stale?S.name:S.name.replace(/\.pdf$/i,'')+(S.office?' - חתום.pdf':' - ערוך.pdf');
     const r=await saveBytes(name,out,'pdf');
     if(r){if(r.handle){S.handle=r.handle;S.name=r.handle.name;$('fname').textContent=dispName(S.name);}setDirty(false);toast((locked?'הקובץ המקורי פתוח בתוכנה אחרת, לכן נשמר בשם חדש: '+dispName(r.handle?r.handle.name:name):r.handle?'נשמר: '+dispName(r.handle.name):'הקובץ נשמר')+removalNote());}
   }catch(e){if(e&&e.name==='AbortError')return;console.error(e);toast('השמירה נכשלה: '+(e.message||e));}
-  finally{busy(false);}
+  finally{busy(false);saving=false;}
 }
 window.__buildPdf=buildPdf; // used by automated tests
 
@@ -4496,7 +4578,9 @@ $('mergeFile').onchange=async e=>{
   const extra=[];try{for(const f of files)extra.push(new Uint8Array(await f.arrayBuffer()));}catch(err){toast('לא הצלחתי לקרוא את אחד הקבצים. ייתכן שהוא לא הורד במלואו למכשיר');return;}
   const order=S.pages.map((_,k)=>({src:0,i:k,rot:0}));
   busy(true,'קורא את הקבצים…');
-  try{for(let x=0;x<extra.length;x++){const d=await PDFLib.PDFDocument.load(extra[x],{ignoreEncryption:true});for(let k=0;k<d.getPageCount();k++)order.push({src:x+1,i:k,rot:0});}}
+  try{for(let x=0;x<extra.length;x++){const d=await PDFLib.PDFDocument.load(extra[x],{ignoreEncryption:true});
+    if(d.isEncrypted){busy(false);toast('אחד הקבצים לא נפתח. ייתכן שהוא פגום או מוגן.');return;} // 6.10.7: קובץ מוגן נוסף כעמודים ריקים
+    for(let k=0;k<d.getPageCount();k++)order.push({src:x+1,i:k,rot:0});}}
   catch(err){busy(false);toast('אחד הקבצים לא נפתח. ייתכן שהוא פגום או מוגן.');return;}
   busy(false);
   await rebuild(order,extra);toast(files.length>1?`נוספו ${files.length} קבצים`:'הקובץ נוסף לסוף המסמך');
@@ -4507,19 +4591,29 @@ async function rebuild(order,extra){
   try{
     const{PDFDocument,degrees}=PDFLib;
     const docs=[await PDFDocument.load(S.bytes,{ignoreEncryption:true})];
+    // 6.10.7: קובץ מוצפן: העמודים שמועתקים ממנו יוצאים ג'יבריש בקובץ החדש, ולכן לוקחים את תמונות העמודים (עם ערכי הטופס)
+    const enc=docs[0].isEncrypted;if(enc)docs[0]=await rasterDoc({});
     // 6.8: what was typed into the form's fields is written into the pages before they are copied (before: the
     // fields came back empty after turning, moving or deleting a page, although the message promised the text stays)
-    if(S.hasForm){try{await applyFormValues(docs[0]);docs[0].getForm().flatten();}catch(e){console.warn('form flatten',e);}}
+    if(S.hasForm&&!enc){try{await applyFormValues(docs[0]);docs[0].getForm().flatten();}catch(e){console.warn('form flatten',e);}}
     for(const b of extra)docs.push(await PDFDocument.load(b,{ignoreEncryption:true}));
-    const out=await PDFDocument.create();
+    // 6.10.7: רק סיבוב (אותם עמודים באותו סדר): משנים את הקובץ עצמו, כך שהסימניות, המטא-דאטה והקישורים נשארים
+    const same=!extra.length&&order.length===docs[0].getPageCount()&&order.every((o,k)=>o.src===0&&o.i===k);
+    const out=same?docs[0]:await PDFDocument.create();
+    // 6.10.7: בקובץ חדש: הכותרת, המחבר, השפה והעדפות התצוגה (למשל כיוון מימין לשמאל) עוברים מהמקור
+    if(!same&&!enc)try{const d0=docs[0],N=PDFLib.PDFName,t=d0.getTitle(),au=d0.getAuthor(),su=d0.getSubject(),kw=d0.getKeywords();
+      if(t)out.setTitle(t);if(au)out.setAuthor(au);if(su)out.setSubject(su);if(kw)out.setKeywords([kw]);
+      const lang=d0.catalog.lookup(N.of('Lang'));if(lang)out.catalog.set(N.of('Lang'),lang);
+      const vp=d0.catalog.lookup(N.of('ViewerPreferences'));if(vp instanceof PDFLib.PDFDict)out.catalog.set(N.of('ViewerPreferences'),vp.clone(out.context));}catch(e){console.warn('meta',e);}
+    if(same)out.getPages().forEach((pg,k)=>{const o=order[k];if(o.rot)pg.setRotation(degrees(((pg.getRotation().angle||0)+o.rot)%360));});
     // 6.6.1: the pages of each file are copied in one go, so fonts and pictures shared between pages are copied
     // once (one page at a time copied them again for every page, and the saved file grew several times larger)
     const pool=new Map();
-    for(let s=0;s<docs.length;s++){
+    if(!same)for(let s=0;s<docs.length;s++){
       const ix=[...new Set(order.filter(o=>o.src===s).map(o=>o.i))];if(!ix.length)continue;
       const pages=await out.copyPages(docs[s],ix);const m=new Map();ix.forEach((i,k)=>m.set(i,pages[k]));pool.set(s,m);
     }
-    for(const o of order){
+    if(!same)for(const o of order){
       let pg=pool.get(o.src).get(o.i);
       if(pg)pool.get(o.src).set(o.i,null);else[pg]=await out.copyPages(docs[o.src],[o.i]);   // the same page twice: its own copy
       if(o.rot)pg.setRotation(degrees(((pg.getRotation().angle||0)+o.rot)%360));
@@ -4550,7 +4644,7 @@ async function exportPages(indices,mode,names){
   if(!indices.length)return;
   busy(true,'מכין את הקבצים…');
   try{
-    const built=await buildPdf();const src=await PDFLib.PDFDocument.load(built);
+    const built=await buildPdf();const src=await PDFLib.PDFDocument.load(built,{ignoreEncryption:true}); // 6.10.7
     const base=S.name.replace(/\.pdf$/i,'');const files=[];
     const one=async ix=>{const d=await PDFLib.PDFDocument.create();(await d.copyPages(src,ix)).forEach(p=>d.addPage(p));return d.save();};
     if(mode==='one')files.push({name:`${base} - עמודים ${rangeLabel(indices)}.pdf`,data:await one(indices)});
@@ -4658,7 +4752,7 @@ function renderOffice(){
   $('ofExtract').classList.toggle('hidden',!r.kind||!r.files.size);
   $('ofNote').textContent=r.changed?'הקובץ המתוקן נשמר כקובץ חדש, והמקורי לא משתנה. אם הוא עדיין לא נפתח, "חילוץ התוכן" בונה קובץ חדש מהטקסט והתמונות.':(r.fatal?'"חילוץ התוכן" בונה קובץ חדש מכל מה שאפשר היה לקרוא.':'');
   // preview
-  const pv=$('ofPreview');pv.innerHTML='';
+  const pv=$('ofPreview');pv.querySelectorAll('img[src^="blob:"]').forEach(i=>URL.revokeObjectURL(i.src));pv.innerHTML=''; // 6.10.7: תמונות קודמות משוחררות
   let c;try{c=OFFICE.content(r);}catch(e){c={items:[]};}
   $('ofSub').textContent=k==='pptx'?`מה יש בקובץ: ${c.items.length} שקפים`:k==='xlsx'?`מה יש בקובץ: ${c.items.length} גיליונות`:'מה יש בקובץ';
   const esc=t=>t.replace(/[&<>]/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[m]);
@@ -4666,7 +4760,7 @@ function renderOffice(){
     const d=document.createElement('div');d.className='of-card';
     const ps=it.paras.slice(0,4);
     d.innerHTML=`<b>שקף ${n+1}</b>${ps.map((p,j)=>`<div class="${j===0?'t1':''}" dir="auto">${esc(p.t)}</div>`).join('')||'<div>(בלי טקסט)</div>'}`;
-    if(it.images.length){const w=document.createElement('div');w.className='imgs';it.images.slice(0,3).forEach(p=>{const img=document.createElement('img');img.alt='';img.src=URL.createObjectURL(new Blob([r.files.get(p)]));w.append(img);});d.append(w);}
+    if(it.images.length){const w=document.createElement('div');w.className='imgs';it.images.slice(0,3).forEach(p=>{const img=document.createElement('img');img.alt='';img.onload=img.onerror=()=>URL.revokeObjectURL(img.src);img.src=URL.createObjectURL(new Blob([r.files.get(p)]));w.append(img);});d.append(w);} // 6.10.7: הכתובת משוחררת אחרי שהתמונה נטענה
     pv.append(d);});
   else if(k==='docx'&&c.items[0]){const d=document.createElement('div');d.className='of-doc';d.innerHTML=c.items[0].paras.filter(p=>p.t.trim()).slice(0,80).map(p=>`<p class="${p.title?'h':''}" dir="auto">${esc(p.t)}</p>`).join('')||'<p>(לא נמצא טקסט)</p>';pv.append(d);}
   else if(k==='xlsx')c.items.forEach(sh=>{const d=document.createElement('div');d.className='of-table';const rows=sh.rows.slice(0,12);const cols=Math.min(8,Math.max(0,...rows.map(r=>r.length)));
@@ -6036,8 +6130,8 @@ function waDeskOpen(f){
     if(left||!document.hasFocus())shStatus(`<b>עכשיו בוואטסאפ:</b> פותחים את השיחה, לוחצים על <b>+</b> (צירוף) ← <b>מסמך</b>, ובוחרים מתיקיית <b>הורדות</b> את <bdi>${esc(f.name)}</bdi>. אפשר גם לגרור את הקובץ מחלונית ההורדות של הדפדפן ישר לשיחה.`,true);
     else shStatus('הקובץ ירד, אבל וואטסאפ למחשב לא נפתח. אם הוא לא מותקן אפשר <a href="https://www.whatsapp.com/download" target="_blank" rel="noopener">להוריד אותו</a>, או לפתוח את <a href="https://web.whatsapp.com/" target="_blank" rel="noopener">וואטסאפ ווב</a> ולגרור אליו את הקובץ מההורדות.',true);},1800);
 }
-function refused(f){
-  shStatus(`תפריט השיתוף של המכשיר לא מקבל קובץ ${f.name.split('.').pop().toUpperCase()}. <a href="#" id="shDl">הורדת הקובץ</a> ושליחה מהאפליקציה${(S.office||SH.ext||pptSrc())&&SH.fmt==='office'?', או בחירה ב-"PDF" למעלה':''}.`,true);
+function refused(f){ // 6.10.7: הסיומת עוברת esc
+  shStatus(`תפריט השיתוף של המכשיר לא מקבל קובץ ${esc(f.name.split('.').pop().toUpperCase())}. <a href="#" id="shDl">הורדת הקובץ</a> ושליחה מהאפליקציה${(S.office||SH.ext||pptSrc())&&SH.fmt==='office'?', או בחירה ב-"PDF" למעלה':''}.`,true);
   const a=document.getElementById('shDl');if(a)a.onclick=e=>{e.preventDefault();downloadFile(f);done('הקובץ ירד לתיקיית ההורדות');};
 }
 // 6.2: WhatsApp with a link to the file. The link is made first, here in front of the user, and WhatsApp opens

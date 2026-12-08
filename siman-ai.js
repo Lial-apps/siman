@@ -311,6 +311,7 @@ const json = (obj, status, origin) => new Response(JSON.stringify(obj), { status
 const fail = (msg, status, origin) => json({ error: { message: msg } }, status, origin);
 
 // ===================================================================================================
+// 6.10.7: שינוי בבלוק הזה — לשנות אותו גם בשני העותקים האחרים: siman-ai.js, worker-siman-voice.js, worker-siman-translate.js
 // 6.4 GUARD — who may use the Gemini key, and how much. The same block is in siman-ai, siman-voice and
 // siman-translate. The "Origin" check alone can be faked by any script, so:
 //  1. a pass: the app proves once that a person is using it (Cloudflare Turnstile, free and invisible), and
@@ -580,7 +581,8 @@ function build(body) {
   if (mode === 'ask') {
     const text = String(body.text || '').slice(0, MAX_TEXT);
     // 6.6.1: 8000 — the Office assistant sends its rules before the request (~4000 characters); at 2000 the request itself was cut off
-    const q = String(body.question || '').slice(0, 8000);
+    // 6.10.7: 16000 — בקשה ארוכה ב-Office (הכללים ואחריהם הבקשה) נקטעה בסופה ב-8000
+    const q = String(body.question || '').slice(0, 16000);
     if (!text.trim() || !q.trim()) return { err: 'document text or question missing' };
     const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
     const contents = [{ role: 'user', parts: [{ text: `<document>\n${text}\n</document>` }] }, { role: 'model', parts: [{ text: 'קראתי את המסמך. מה השאלה?' }] }];

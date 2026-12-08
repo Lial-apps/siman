@@ -983,7 +983,8 @@ function make() {
   document.addEventListener('pointerdown', e => { if (!q('cvxPop').classList.contains('hidden') && !e.target.closest('.cvx-opts')) togglePop(false); });
   root.querySelectorAll('[data-o]').forEach(i => i.onchange = () => { const k = i.dataset.o; st.opt[k] = i.type === 'checkbox' ? i.checked : i.value; saveSt(); rebuild(); });
   q('cvxAgain').onclick = () => show('pick');
-  q('cvxSave').onclick = async () => { if (!result) return; if (await saveBytes(result.name, result.bytes, 'docx')) toast('נשמר: ' + result.name); };
+  // 6.10.7: שמירה שנכשלה מודיעה (ביטול של חלון השמירה לא)
+  q('cvxSave').onclick = async () => { if (!result) return; try { if (await saveBytes(result.name, result.bytes, 'docx')) toast('נשמר: ' + result.name); } catch (e) { if (e && e.name === 'AbortError') return; console.error(e); toast('השמירה נכשלה: ' + (e && e.message || e)); } };
   q('cvxOpen').onclick = async () => {
     if (!result) return; const f = new File([result.bytes], result.name, { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
     close();

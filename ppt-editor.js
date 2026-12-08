@@ -711,7 +711,7 @@ function writeTx(X, tx, txBody) {
     for (const s of merged) {
       const rPr = buildRPr(doc, s.f, s.f.src || firstR, s.t); lastRPr = rPr;
       if (s.br) { const b = aNew(doc, 'br'); b.append(rPr); p.append(b); continue; }
-      const r = aNew(doc, 'r'); r.append(rPr); const t = aNew(doc, 't'); t.textContent = s.t; r.append(t); p.append(r);
+      const r = aNew(doc, 'r'); r.append(rPr); const t = aNew(doc, 't'); t.textContent = xmlSafe(s.t); r.append(t); p.append(r);
     }
     const end = src && kid(src, 'endParaRPr') ? kid(src, 'endParaRPr').cloneNode(true) : null;
     if (end) p.append(end);
@@ -748,7 +748,9 @@ function insertXml(doc, xml) {
   const ext = kids(tree, 'extLst')[0]; tree.insertBefore(el, ext || null);
   return el;
 }
-const xe = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+// 6.10.7: תווי בקרה אסורים ב-XML, ו-PowerPoint מסרב לפתוח קובץ שיש בו כאלה
+const xmlSafe = s => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+const xe = s => xmlSafe(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const emu = v => Math.round(v * PT);
 function addTextBox(doc, b, text) {
   const id = nextId(doc), rtl = HEB.test(text) || !text;
@@ -1525,10 +1527,11 @@ function enterEdit(key, pt) {
   sel.addRange(r);
   drawSel(); updateUI();
 }
+// 6.10.7: מחזיר false כשהטקסט לא נכתב לשקף, כדי ששמירה ותרגום לא ימשיכו כאילו הכול בסדר
 function commitText() {
-  if (!X || !X.editing || !X.txDirty) return;
+  if (!X || !X.editing || !X.txDirty) return true;
   clearTimeout(X.txT); X.txDirty = false;
-  try { writeTx(X, X.editing.tx, X.editing.txBody); commit(); } catch (e) { console.error('text', e); }
+  try { writeTx(X, X.editing.tx, X.editing.txBody); commit(); return true; } catch (e) { console.error('text', e); X.txDirty = true; return false; }
 }
 function exitEdit() {
   if (!X.editing) return;
@@ -1842,7 +1845,9 @@ async function slidesPdf(m, progress) {
 }
 const fileName = () => ((q('peName').value || '').trim().replace(/[\\/:*?"<>|]+/g, '').replace(/\.pptx$/i, '') || 'מצגת') + '.pptx';
 async function doSave() {
-  if (!X || X.saving) return; commitText(); X.saving = true;
+  if (!X || X.saving) return;
+  if (!commitText()) { X.opts.toast('השמירה נכשלה: הטקסט שנערך לא נכנס לשקף. נסו לצאת מהעריכה ולשמור שוב.'); return; }
+  X.saving = true;
   try { X.opts.busy(true, 'שומר את המצגת…'); const b = await buildPptx(); X.opts.busy(false);
     if (await X.opts.save(fileName(), b, 'pptx')) { X.cleanHi = X.hi; X.savedOnce = true; markDirty(); X.opts.toast('נשמר: ' + fileName()); } }
   catch (e) { X.opts.busy(false); if (!(e && e.name === 'AbortError')) { console.error(e); X.opts.toast('השמירה נכשלה: ' + (e.message || e)); } }
@@ -1960,7 +1965,8 @@ function wire() {
     if (!X || !X.root.contains(e.target) && e.target !== document.body) return;
     if (e.target.closest && e.target.closest('input,textarea')) return;
     const dt = e.clipboardData; if (!dt) return;
-    if (X.editing) { e.preventDefault(); const t = dt.getData('text/plain'); if (t) document.execCommand('insertText', false, t.replace(/\r\n/g, '\n')); return; }
+    // 6.10.7: מעבר שורה של PowerPoint (\v) נהיה שורה חדשה, ושאר תווי הבקרה יורדים
+    if (X.editing) { e.preventDefault(); const t = dt.getData('text/plain'); if (t) document.execCommand('insertText', false, xmlSafe(t.replace(/\r\n/g, '\n').replace(/[\v\f]/g, '\n'))); return; }
     const img = [...dt.files].find(f => /^image\//.test(f.type)), h = dt.getData('text/html') || '', t = dt.getData('text/plain') || '';
     if (X.clip && t === X.clip.text) { e.preventDefault(); pasteShape(); return; }
     // 5.10.1: text (also lines copied from a PDF in סימן) becomes a text box on the slide, not a picture
@@ -2200,7 +2206,8 @@ function aiRevert(mark) {
   X.hi = mark.hi; restore(X.hist[mark.hi]); renderThumbs(); goSlide(Math.min(mark.cur, X.order.length - 1)); return true;
 }
 async function shareFile(fmt) {
-  if (!X) throw new Error('אין מצגת פתוחה'); commitText();
+  if (!X) throw new Error('אין מצגת פתוחה');
+  if (!commitText()) throw new Error('הטקסט שנערך לא נכנס לשקף'); // 6.10.7
   if (fmt !== 'pdf') return new File([await buildPptx()], fileName(), { type: PPTX_MIME });
   try { const b = await slidesPdf(X, m => X.opts.busy(true, m)); return new File([b], fileName().replace(/\.pptx$/i, '') + '.pdf', { type: 'application/pdf' }); } finally { X && X.opts.busy(false); }
 }

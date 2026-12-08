@@ -267,7 +267,7 @@ async function doSplit(){
 async function exportGroups(gs){
   const L=T2();busy(true,'…');
   try{
-    const built=await buildPdf();const src=await PDFLib.PDFDocument.load(built);const base=S.name.replace(/\.pdf$/i,'');const out=[];
+    const built=await buildPdf();const src=await PDFLib.PDFDocument.load(built,{ignoreEncryption:true});/* 6.10.7 */const base=S.name.replace(/\.pdf$/i,'');const out=[];
     for(const g of gs){const d=await PDFLib.PDFDocument.create();(await d.copyPages(src,g)).forEach(p=>d.addPage(p));out.push({name:`${base} - ${rangeLabel(g).replace(/,/g,'_')}.pdf`,data:await d.save()});}
     busy(false);
     if(window.showDirectoryPicker){let dir;try{dir=await showDirectoryPicker({mode:'readwrite'});}catch(e){if(e&&e.name==='AbortError')return;dir=null;}

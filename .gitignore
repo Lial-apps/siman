@@ -1,0 +1,15 @@
+# 6.10.7: קבצים מקומיים שלא עולים לאתר הציבורי (גיבויים, טיוטות, הקלטות, הודעות)
+backup-*/
+versions*/
+remote-versions/
+video-*/
+store-screens/
+_trtest/
+README-*.txt
+landing-ink.html
+הודעה-*
+מחקר-*.md
+סיכום-*.md
+סימן/
+קריינות*/
+תמונות/

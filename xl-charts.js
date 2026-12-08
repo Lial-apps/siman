@@ -13,7 +13,7 @@ const CT_CHART='application/vnd.openxmlformats-officedocument.drawingml.chart+xm
 const CT_DRAW='application/vnd.openxmlformats-officedocument.drawing+xml';
 const EMU=9525;
 const DEF_ACCENT=['4472C4','ED7D31','A5A5A5','FFC000','5B9BD5','70AD47'];
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+const esc=s=>String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]); // 6.10.7: גם תווי בקרה, שאסורים ב-XML, יורדים
 const xml=s=>{const d=new DOMParser().parseFromString(s,'application/xml');return d.getElementsByTagName('parsererror').length?null:d;};
 const ch=(el,ns,name)=>el?[...el.childNodes].find(n=>n.nodeType===1&&n.namespaceURI===ns&&n.localName===name)||null:null;
 const chs=(el,ns,name)=>el?[...el.childNodes].filter(n=>n.nodeType===1&&n.namespaceURI===ns&&(!name||n.localName===name)):[];

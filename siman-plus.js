@@ -478,6 +478,8 @@ async function closeTab(t, o = {}) {
   if (isBusy() || switching) return false;
   const info = tabInfo(t);
   if (info.dirty && !o.force && !confirm(`ב"${info.name}" יש שינויים שלא נשמרו. לסגור בכל זאת?`)) return false;
+  // 6.10.7: מי שסגר בלי לשמור ויתר על השינויים: הטיוטה של הקובץ הזה (רק שלו) נמחקת
+  if (info.dirty && !t.ed) try { window.SIMAN_DRAFT_DEL && SIMAN_DRAFT_DEL(tabData(t).name); } catch (_) {}
   const i = TB.list.indexOf(t); if (i < 0) { renderTabs(); return true; }
   TB.list.splice(i, 1);
   if (homeFrom === t) homeFrom = null;

@@ -1,20 +1,31 @@
-// Cloudflare Worker "siman-register" — the sign-up list of סימן (version for app 4.7)
+// Cloudflare Worker "siman-register" — the sign-up list of סימן (version 6.10.7)
 //
-// What's new in this version:
+// 6.10.7: מה חדש:
+//   • POST /admin מחזיר עמוד אחד (300 משתמשים) ו-cursor; לוח הניהול ממשיך עד הסוף ומחשב את הסיכום בעצמו
+//   • 10 ניסיונות מפתח שגויים לכתובת בשעה, ואחר כך 429
+//   • GET /list ו-GET /stats הוסרו (המפתח עבר בכתובת); ייצוא CSV נמצא בלוח הניהול
+//   • מכשיר אחר עם אותו מייל (בלי הקוד של המכשיר) מקבל תמיד plan "launch"
+//   • רשימת המנהלים כבר לא כתובה בקוד: Variable בשם ADMIN_MAILS (ראו למטה)
+//
+// What's new in 5.2.6:
+//   • POST /admin — the data for the in-app admin panel (לוח ניהול), with the ADMIN_KEY in the body
+//   • the manager's account (ADMIN_MAILS) always gets plan "admin": never asked to pay
+//   • answers are allowed from both addresses of the app (GitHub Pages and siman.siman-app.workers.dev)
+//
+// Earlier:
 //   • every user gets a 4-month launch period, counted from sign-up
 //     (people who signed up before this version: counted from the first time they open 4.7)
 //   • /status — the app checks the launch period once a day and sends how many times each feature was used
-//   • /list now also shows the launch period dates, active days and feature use per user
-//   • /stats — a summary: how many times each feature was used, and by how many users
 //
 // Deploy: Cloudflare → Workers & Pages → siman-register → Edit code → select all, paste this file → Deploy.
 // The existing settings stay as they are: KV binding USERS, secret ADMIN_KEY.
-//
-// The list (opens in Excel):  https://siman-register.siman-app.workers.dev/list?key=<ADMIN_KEY>
-// Feature summary (Excel):    https://siman-register.siman-app.workers.dev/stats?key=<ADMIN_KEY>
+// 6.10.7: לפני ה-Deploy: Settings → Variables and Secrets → Add → Type: Text → Name: ADMIN_MAILS →
+//   כתובות המייל של המנהלים, מופרדות בפסיק. בלי המשתנה אף חשבון לא מקבל plan "admin".
 
-const ALLOWED = ['https://lial-apps.github.io'];
+const ALLOWED = ['https://lial-apps.github.io', 'https://siman.siman-app.workers.dev'];
 const TRIAL_MONTHS = 4;
+// 6.10.7: המנהלים (plan "admin", לא מתבקשים לשלם) — מהמשתנה ADMIN_MAILS, לא מהקוד
+const adminMails = env => String(env.ADMIN_MAILS || '').toLowerCase().split(',').map(s => s.trim()).filter(Boolean);
 
 function addMonths(iso, n) {
   const d = new Date(iso);
@@ -82,9 +93,10 @@ export default {
         last: now,
         trialStart: (old && old.trialStart) || now
       };
+      if (adminMails(env).includes(mail)) rec.plan = 'admin';
       if (tok) rec.tokh = await hashTok(tok);
       await env.USERS.put(key, JSON.stringify(rec));
-      return json({ ok: true, trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS), ...(tok ? { tok } : {}) });
+      return json({ ...(tok ? { tok } : {}), ok: true, plan: rec.plan || 'launch', trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS) });
     }
 
     // once a day from the app: launch-period status + feature counts
@@ -99,7 +111,8 @@ export default {
       const day = now.slice(0, 10);
       const rec = (await env.USERS.get(key, 'json')) || { mail, first: now };
       const ts = await tokState(rec, d.tok);
-      if (ts === 'no') { const t0 = rec.trialStart || now; return json({ ok: true, plan: rec.plan || 'launch', trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
+      // 6.10.7: מכשיר זר (בלי הקוד) לא מקבל את התוכנית של הרשומה — תמיד launch
+      if (ts === 'no') { const t0 = rec.trialStart || now; return json({ ok: true, plan: 'launch', trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
       const tok = ts === 'new' ? randTok() : '';
       if (tok) rec.tokh = await hashTok(tok);
       if (!rec.trialStart) rec.trialStart = now;
@@ -116,6 +129,7 @@ export default {
         if (name && val) usage[name] = (usage[name] || 0) + val;
       }
       rec.usage = usage;
+      if (adminMails(env).includes(mail)) rec.plan = 'admin';
       await env.USERS.put(key, JSON.stringify(rec)); // one write per user per day
       return json({ ok: true, plan: rec.plan || 'launch', trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS), ...(tok ? { tok } : {}) });
     }
@@ -132,48 +146,34 @@ export default {
       return json({ ok: true });
     }
 
-    const admin = env.ADMIN_KEY && url.searchParams.get('key') === env.ADMIN_KEY;
-    const csv = (rows, name) => new Response('\uFEFF' + rows.map(r => r.map(x => '"' + String(x ?? '').replace(/"/g, '""') + '"').join(',')).join('\r\n'),
-      { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` } });
-    async function allUsers() {
-      const out = []; let cursor;
-      do {
-        const r = await env.USERS.list({ prefix: 'u:', cursor });
-        for (const k of r.keys) { const v = await env.USERS.get(k.name, 'json'); if (v) out.push(v); }
-        cursor = r.list_complete ? null : r.cursor;
-      } while (cursor);
-      return out;
-    }
-    const d10 = iso => iso ? String(iso).slice(0, 10) : '';
-
-    // the whole list, for you only
-    if (url.pathname === '/list' && req.method === 'GET') {
-      if (!admin) return new Response('forbidden', { status: 403 });
-      const users = await allUsers();
-      const feats = [...new Set(users.flatMap(u => Object.keys(u.usage || {})))].sort();
-      const rows = [['mail', 'name', 'news', 'platform', 'lang', 'first', 'last', 'trial_start', 'trial_end', 'active_days', 'app_version', 'total_actions', ...feats]];
-      for (const v of users) {
-        const ts = v.trialStart || '';
-        const u = v.usage || {};
-        const total = Object.values(u).reduce((a, b) => a + b, 0);
-        rows.push([v.mail, v.name, v.news ? 'yes' : 'no', v.platform, v.lang, d10(v.first), d10(v.last), d10(ts), ts ? d10(addMonths(ts, TRIAL_MONTHS)) : '', v.days || 0, v.ver || '', total, ...feats.map(f => u[f] || 0)]);
+    // the in-app admin panel: the key comes in the body (never in the address)
+    // 6.10.7: עמוד אחד בכל בקשה (300 משתמשים) — מעל ~1000 משתמשים בקשה אחת עברה את מגבלת פעולות ה-KV.
+    // הלקוח ממשיך עם cursor עד שהוא null ומחשב לבד את הסיכום (features / registered / active7).
+    if (url.pathname === '/admin' && req.method === 'POST') {
+      // 6.10.7: הגנה מניחוש המפתח — 10 ניסיונות שגויים לכתובת בשעה, אחר כך 429 בלי לבדוק
+      const af = 'af:' + (req.headers.get('CF-Connecting-IP') || 'unknown');
+      const fails = parseInt(await env.USERS.get(af), 10) || 0;
+      if (fails >= 10) return new Response('too many', { status: 429, headers: cors });
+      const d = await readBody(req);
+      if (!env.ADMIN_KEY || !d || !sameText(d.key, env.ADMIN_KEY)) {
+        await env.USERS.put(af, String(fails + 1), { expirationTtl: 3600 });
+        return new Response('forbidden', { status: 403, headers: cors });
       }
-      return csv(rows, 'siman-users.csv');
+      const cursor = typeof d.cursor === 'string' && d.cursor ? d.cursor : undefined;
+      const r = await env.USERS.list({ prefix: 'u:', limit: 300, cursor });
+      const vals = await Promise.all(r.keys.map(k => env.USERS.get(k.name, 'json')));
+      const users = vals.filter(Boolean).map(v => {
+        const u = v.usage || {};
+        return { mail: v.mail, name: v.name || '', news: !!v.news, platform: v.platform || '', lang: v.lang || '',
+          first: v.first || '', last: v.last || '', trialStart: v.trialStart || '',
+          trialEnd: v.trialStart ? addMonths(v.trialStart, TRIAL_MONTHS) : '', days: v.days || 0, ver: v.ver || '',
+          plan: v.plan || '', usage: u, total: Object.values(u).reduce((a, b) => a + b, 0) };
+      });
+      return new Response(JSON.stringify({ users, cursor: r.list_complete ? null : r.cursor, at: new Date().toISOString() }),
+        { headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
     }
+    // 6.10.7: GET /list ו-GET /stats הוסרו (המפתח עבר בכתובת). הייצוא ל-CSV נמצא בלוח הניהול.
 
-    // summary per feature, for you only
-    if (url.pathname === '/stats' && req.method === 'GET') {
-      if (!admin) return new Response('forbidden', { status: 403 });
-      const users = await allUsers();
-      const tot = {}, who = {};
-      for (const v of users) for (const [k, n] of Object.entries(v.usage || {})) { tot[k] = (tot[k] || 0) + n; who[k] = (who[k] || 0) + 1; }
-      const rows = [['feature', 'times_used', 'users']];
-      Object.keys(tot).sort((a, b) => tot[b] - tot[a]).forEach(k => rows.push([k, tot[k], who[k]]));
-      const active7 = users.filter(u => u.last && Date.now() - new Date(u.last) < 7 * 864e5).length;
-      rows.push([], ['registered_users', users.length], ['active_last_7_days', active7]);
-      return csv(rows, 'siman-stats.csv');
-    }
-
-    return new Response('siman-register', { status: 404 });
+    return new Response('siman-register', { status: 404, headers: cors });
   }
 };

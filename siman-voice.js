@@ -2471,7 +2471,8 @@ async function fromUrl() {
       files.push(new File([blob], name, { type: r.headers.get('content-type') || blob.type }));
       await c.delete(k);
     }
-    if (!files.length) { open('new'); return; }
+    // 6.10.7: אם הקובץ ששותף לא הגיע (למשל קובץ גדול מדי), אומרים את זה במקום לפתוח מסך ריק בשקט
+    if (!files.length) { open('new'); say('הקובץ ששותף לא התקבל. אפשר לפתוח אותו מתוך סימן.'); return; }
     for (const f of files) await openFile(f);
   } catch (e) { console.error(e); say('לא הצלחתי לקבל את הקובץ ששותף'); }
 }

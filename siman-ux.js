@@ -40,7 +40,9 @@ const DB={
     r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});},
   async get(k){try{const d=await this.open();return await new Promise((res,rej)=>{const q=d.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);});}catch(_){return undefined;}},
   async set(k,v){try{const d=await this.open();await new Promise((res,rej)=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').put(v,k);t.oncomplete=res;t.onerror=()=>rej(t.error);});return true;}catch(_){return false;}},
-  async del(k){try{const d=await this.open();await new Promise((res,rej)=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').delete(k);t.oncomplete=res;t.onerror=()=>rej(t.error);});}catch(_){}}
+  async del(k){try{const d=await this.open();await new Promise((res,rej)=>{const t=d.transaction('kv','readwrite');t.objectStore('kv').delete(k);t.oncomplete=res;t.onerror=()=>rej(t.error);});}catch(_){}},
+  // 6.10.7: כל המפתחות (טיוטה לכל קובץ)
+  async keys(){try{const d=await this.open();return await new Promise((res,rej)=>{const q=d.transaction('kv').objectStore('kv').getAllKeys();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>rej(q.error);});}catch(_){return [];}}
 };
 const MAX_FILE=20*1024*1024,MAX_TOTAL=80*1024*1024,MAX_N=8;
 
@@ -114,7 +116,10 @@ const css=document.createElement('style');css.textContent=`
 `;document.head.append(css);
 
 /* ------------------------------------------------------------ 1. autosave + resume (PDF) */
-const DRAFT='draft:pdf';let saveT=null,suppress=false;
+// 6.10.7: טיוטה נפרדת לכל קובץ ('draft:pdf:'+שם). קודם הייתה אחת: פתיחת קובץ שני מחקה את הטיוטה של הראשון.
+// המפתח הישן 'draft:pdf' עוד נקרא פעם אחת (מוצע לשחזור ונמחק אחרי שחזור או ויתור)
+const DRAFT='draft:pdf',dkey=n=>DRAFT+':'+n;let saveT=null,suppress=false,dirtyDoc=null,dirtyName='';
+window.SIMAN_DRAFT_DEL=n=>DB.del(dkey(n)); // 6.10.7: לשונית שנסגרה בלי שמירה (siman-plus.js)
 async function saveDraft(){
   if(typeof S==='undefined'||!S.doc||!S.bytes||S.office||!S.dirty)return;
   if(S.bytes.length>MAX_FILE)return;
@@ -123,21 +128,26 @@ async function saveDraft(){
   // 6.8: in the saved text the id is written as the six characters \u0001 (JSON), not as the sign itself: nothing
   // matched, so a restored draft came back without its signatures and pictures
   const big={};try{for(const m of anns.matchAll(/"\\u0001(b\d+)"/g)){const k='\u0001'+m[1],v=BIG.get(k);if(v)big[k]=v;}}catch(_){}
-  await DB.set(DRAFT,{name:S.name,bytes:S.bytes,anns,big,time:Date.now()});
+  await DB.set(dkey(S.name),{name:S.name,bytes:S.bytes,anns,big,time:Date.now()});
 }
 function schedule(){clearTimeout(saveT);saveT=setTimeout(saveDraft,2500);}
 function hookDirty(){
   if(typeof setDirty!=='function')return;const orig=setDirty;
-  window.setDirty=function(v){orig(v);if(suppress)return;if(v)schedule();else{clearTimeout(saveT);DB.del(DRAFT);}};
+  // 6.10.7: נמחקת רק הטיוטה של הקובץ שנשמר. פתיחת קובץ אחר (S.doc אחר) לא מוחקת כלום
+  window.setDirty=function(v){orig(v);if(suppress)return;
+    if(v){dirtyDoc=S.doc;dirtyName=S.name;schedule();}
+    else{clearTimeout(saveT);if(dirtyDoc&&S.doc===dirtyDoc)DB.del(dkey(dirtyName));dirtyDoc=null;}};
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&typeof S!=='undefined'&&S.dirty){clearTimeout(saveT);saveDraft();}});
   addEventListener('pagehide',()=>{if(typeof S!=='undefined'&&S.dirty)saveDraft();});
 }
 async function offerResume(){
-  const d=await DB.get(DRAFT);if(!d||!d.bytes||typeof S==='undefined'||S.doc)return;
+  // 6.10.7: מוצעת הטיוטה האחרונה מבין כל הקבצים (וגם המפתח הישן)
+  let d=null,key='';for(const k of await DB.keys()){if(k!==DRAFT&&String(k).indexOf(DRAFT+':'))continue;const x=await DB.get(k);if(x&&x.bytes&&(!d||(x.time||0)>(d.time||0))){d=x;key=k;}}
+  if(!d||typeof S==='undefined'||S.doc)return;d.key=key;
   const home=document.querySelector('.v7-home')||$('empty');if(!home)return;
   const Lx=L();const bar=document.createElement('div');bar.className='ux-resume';bar.dir=Lx===T.he||Lx===T.ar?'rtl':'ltr';
   bar.innerHTML=`<div class="t"><b>${esc(Lx.resume)}</b><small>${esc(Lx.resumeSub(d.name,ago(d.time)))}</small></div><button type="button" class="pri" data-go>${esc(Lx.go)}</button><button type="button" data-drop>${esc(Lx.drop)}</button>`;
-  bar.querySelector('[data-drop]').onclick=()=>{DB.del(DRAFT);bar.remove();};
+  bar.querySelector('[data-drop]').onclick=()=>{DB.del(key);bar.remove();};
   bar.querySelector('[data-go]').onclick=async()=>{bar.remove();await resume(d);};
   home.prepend(bar);
 }
@@ -150,6 +160,7 @@ async function resume(d){
     S.anns=histParse(d.anns||'[]');let mx=0;for(const a of S.anns)if(a.id>mx)mx=a.id;S.nextId=Math.max(S.nextId||1,mx+1);
     S.pages.forEach(P=>{try{drawAnns(P);}catch(_){}});
     suppress=false;setDirty(true);toast(L().restored);
+    if(d.key&&d.key!==dkey(S.name)){clearTimeout(saveT);saveDraft().then(()=>DB.del(d.key));} // 6.10.7: מפתח ישן: הטיוטה עוברת למפתח של הקובץ
   }catch(e){suppress=false;console.error(e);}
 }
 
