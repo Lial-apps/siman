@@ -122,6 +122,12 @@ const OFFICE = (() => {
   }
 
   const parseXml = t => { const d = new DOMParser().parseFromString(t, 'application/xml'); return d.getElementsByTagName('parsererror').length ? null : d; };
+  // 6.10.11: חלק XML יכול להיות שמור ב-UTF-16 (מותר בתקן, וכך כותבים כמה כלי ייצוא). קודם פוענח תמיד כ-UTF-8,
+  // לא נקרא, ו"תוקן" על ידי מחיקה, כך שכל קובץ כזה נפתח בלי הגיליון או השקף
+  const u16le = new TextDecoder('utf-16le'), u16be = new TextDecoder('utf-16be');
+  const decXml = b => !b || b.length < 2 ? dec.decode(b || new Uint8Array()) : b[0] === 0xFF && b[1] === 0xFE ? u16le.decode(b.subarray(2)) : b[0] === 0xFE && b[1] === 0xFF ? u16be.decode(b.subarray(2)) : b[0] === 0x3C && b[1] === 0 ? u16le.decode(b) : b[0] === 0 && b[1] === 0x3C ? u16be.decode(b) : dec.decode(b);
+  // 6.10.11: יעד של קשר יכול להיות מקודד (%20, אותיות בעברית); קודם קשר כזה נחשב "חסר" ונמחק או הוחלף בתמונה ריקה
+  const unesc = t => { try { return decodeURIComponent(t); } catch (e) { return t; } };
   // try to make broken XML well-formed again
   function fixXml(t) {
     const steps = [
@@ -158,10 +164,11 @@ const OFFICE = (() => {
     // 1. every XML part must be well-formed
     for (const [name, data] of [...files]) {
       if (!/\.(xml|rels)$/i.test(name)) continue;
-      const text = dec.decode(data);
+      const text = decXml(data);
       if (parseXml(text)) continue;
       const fixed = fixXml(text);
-      if (fixed) { files.set(name, enc.encode(fixed)); res.changed = true; log.push({ lvl: 'fix', msg: `${nice(name)}: תוקנו תווים פגומים` }); continue; }
+      // 6.10.11: נשמר מחדש ב-UTF-8, ולכן גם ההצהרה אומרת UTF-8 (אחרת Office מפענח אותו כ-UTF-16 ומקבל ג'יבריש)
+      if (fixed) { files.set(name, enc.encode(fixed.replace(/^(\s*<\?xml[^>]*?encoding\s*=\s*["'])[^"']*/i, '$1UTF-8'))); res.changed = true; log.push({ lvl: 'fix', msg: `${nice(name)}: תוקנו תווים פגומים` }); continue; }
       if (name === KIND[kind].main) { log.push({ lvl: 'err', msg: `החלק הראשי של הקובץ (${name}) פגום מכדי לתקן` }); res.fatal = true; continue; }
       if (/^ppt\/slides\/slide\d+\.xml$/.test(name)) { const n = +name.match(/slide(\d+)\.xml/)[1]; res.slidesRemoved.push(n); removePart(name, `שקף ${n} פגום מכדי לתקן והוסר`); continue; }
       if (/\.rels$/.test(name)) { files.delete(name); res.changed = true; log.push({ lvl: 'fix', msg: `קובץ קישורים פגום הוסר: ${name}` }); continue; }
@@ -170,13 +177,13 @@ const OFFICE = (() => {
     // 2. relationships that point to parts that are gone
     for (const [rname, data] of [...files]) {
       if (!rname.endsWith('.rels')) continue;
-      const doc = parseXml(dec.decode(data)); if (!doc) continue;
+      const doc = parseXml(decXml(data)); if (!doc) continue;
       const src = sourceOfRels(rname) ?? ''; const base = dirOf(src);
       let dirty = false;
       for (const rel of [...doc.getElementsByTagName('Relationship')]) {
         if (rel.getAttribute('TargetMode') === 'External') continue;
         const tgt = resolve(rname.startsWith('_rels/') ? '' : base, rel.getAttribute('Target') || '');
-        if (files.has(tgt)) continue;
+        if (files.has(tgt) || files.has(unesc(tgt))) continue;
         const type = rel.getAttribute('Type') || '';
         if (/\/image$/.test(type) && !removed.has(tgt)) { files.set(tgt, PLACEHOLDER_PNG); res.changed = true; log.push({ lvl: 'fix', msg: `${nice(tgt)} חסרה, והוחלפה בתמונה ריקה` }); continue; }
         rel.parentNode.removeChild(rel); dirty = true;
@@ -186,20 +193,26 @@ const OFFICE = (() => {
     }
     // 3. presentation: slide list must match the slides that exist
     if (kind === 'pptx' && files.has('ppt/presentation.xml')) {
-      const rels = parseXml(dec.decode(files.get('ppt/_rels/presentation.xml.rels') || new Uint8Array()));
-      const pres = parseXml(dec.decode(files.get('ppt/presentation.xml')));
+      const rels = parseXml(decXml(files.get('ppt/_rels/presentation.xml.rels') || new Uint8Array()));
+      const pres = parseXml(decXml(files.get('ppt/presentation.xml')));
       if (pres) {
         const ok = new Set(rels ? [...rels.getElementsByTagName('Relationship')].map(r => r.getAttribute('Id')) : []);
         let dirty = false;
-        for (const tag of ['p:sldId', 'p:notesMasterId', 'p:handoutMasterId']) for (const el of [...pres.getElementsByTagName(tag)]) {
+        // 6.10.11: גם p:sld של הצגה מותאמת אישית; שקף שהוסר ונשאר בה גורם ל-PowerPoint לבקש לתקן את הקובץ
+        for (const tag of ['p:sldId', 'p:notesMasterId', 'p:handoutMasterId', 'p:sld']) for (const el of [...pres.getElementsByTagName(tag)]) {
           const rid = el.getAttribute('r:id'); if (rid && !ok.has(rid)) { el.parentNode.removeChild(el); dirty = true; }
+        }
+        // 6.10.11: ומקטע (p14:section) שמפנה למזהה של שקף שכבר לא ברשימה
+        if (dirty) {
+          const live = new Set([...pres.getElementsByTagName('p:sldId')].map(e => e.getAttribute('id')));
+          for (const e of [...pres.getElementsByTagNameNS('http://schemas.microsoft.com/office/powerpoint/2010/main', 'sldId')]) if (!live.has(e.getAttribute('id'))) e.parentNode.removeChild(e);
         }
         if (dirty) { files.set('ppt/presentation.xml', enc.encode(new XMLSerializer().serializeToString(pres))); res.changed = true; log.push({ lvl: 'fix', msg: 'רשימת השקפים עודכנה לפי השקפים שקיימים' }); }
         if (!pres.getElementsByTagName('p:sldId').length) log.push({ lvl: 'warn', msg: 'במצגת לא נשארו שקפים תקינים' });
       }
     }
     // 4. content types: rebuild when missing/broken, otherwise complete it
-    let ctDoc = files.has('[Content_Types].xml') ? parseXml(dec.decode(files.get('[Content_Types].xml'))) : null;
+    let ctDoc = files.has('[Content_Types].xml') ? parseXml(decXml(files.get('[Content_Types].xml'))) : null;
     if (!ctDoc) { log.push({ lvl: 'fix', msg: 'רשימת סוגי החלקים ([Content_Types].xml) נבנתה מחדש' }); res.changed = true; ctDoc = parseXml('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>'); }
     const types = ctDoc.documentElement, NS = types.namespaceURI;
     const defaults = new Set([...types.getElementsByTagName('Default')].map(d => (d.getAttribute('Extension') || '').toLowerCase()));
@@ -234,12 +247,12 @@ const OFFICE = (() => {
   const txt = el => el ? el.textContent : '';
   const byNum = (a, b) => (+a.match(/(\d+)\.xml$/)[1]) - (+b.match(/(\d+)\.xml$/)[1]);
   function relMap(files, part) {
-    const d = parseXml(dec.decode(files.get(relsOf(part)) || new Uint8Array())); const m = {};
+    const d = parseXml(decXml(files.get(relsOf(part)) || new Uint8Array())); const m = {};
     if (d) for (const r of d.getElementsByTagName('Relationship')) m[r.getAttribute('Id')] = { t: resolve(dirOf(part), r.getAttribute('Target') || ''), type: r.getAttribute('Type') || '', ext: r.getAttribute('TargetMode') === 'External' };
     return m;
   }
   function slideOrder(files) {
-    const pres = parseXml(dec.decode(files.get('ppt/presentation.xml') || new Uint8Array()));
+    const pres = parseXml(decXml(files.get('ppt/presentation.xml') || new Uint8Array()));
     const rm = relMap(files, 'ppt/presentation.xml'); const order = [];
     if (pres) for (const s of pres.getElementsByTagName('p:sldId')) { const r = rm[s.getAttribute('r:id')]; if (r && files.has(r.t)) order.push(r.t); }
     const rest = [...files.keys()].filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n) && !order.includes(n)).sort(byNum);
@@ -251,41 +264,45 @@ const OFFICE = (() => {
     const f = res.files, out = { kind: res.kind, items: [] };
     if (res.kind === 'pptx') {
       for (const p of slideOrder(f)) {
-        const s = dec.decode(f.get(p)); const d = parseXml(s); const rm = relMap(f, p); const paras = [], images = [];
+        const s = decXml(f.get(p)); const d = parseXml(s); const rm = relMap(f, p); const paras = [], images = [];
         if (d) {
           for (const sp of d.getElementsByTagName('p:sp')) {
             const ph = sp.getElementsByTagName('p:ph')[0]; const isTitle = ph && /title|ctrTitle/.test(ph.getAttribute('type') || '');
             for (const para of sp.getElementsByTagName('a:p')) { const t = [...para.getElementsByTagName('a:t')].map(txt).join(''); if (t.trim()) paras.push({ t, title: !!isTitle }); }
           }
-          for (const g of d.getElementsByTagName('a:graphicFrame')) for (const para of g.getElementsByTagName('a:p')) { const t = [...para.getElementsByTagName('a:t')].map(txt).join(''); if (t.trim()) paras.push({ t }); }
+          // 6.10.11: בשקף המסגרת היא p:graphicFrame (קודם חיפשנו a:graphicFrame, וטקסט הטבלאות לא חולץ בכלל)
+          for (const g of d.getElementsByTagName('p:graphicFrame')) for (const para of g.getElementsByTagName('a:p')) { const t = [...para.getElementsByTagName('a:t')].map(txt).join(''); if (t.trim()) paras.push({ t }); }
           for (const b of d.getElementsByTagName('a:blip')) { const r = rm[b.getAttribute('r:embed')]; if (r && f.has(r.t) && /\.(png|jpe?g|gif|bmp)$/i.test(r.t)) images.push(r.t); }
         } else rawRuns(s, 'a:t').forEach(t => t.trim() && paras.push({ t }));
         out.items.push({ part: p, paras, images });
       }
     } else if (res.kind === 'docx') {
-      const s = dec.decode(f.get('word/document.xml') || new Uint8Array()); const d = parseXml(s); const paras = [];
+      const s = decXml(f.get('word/document.xml') || new Uint8Array()); const d = parseXml(s); const paras = [];
       if (d) for (const p of d.getElementsByTagName('w:p')) { const t = [...p.getElementsByTagName('w:t')].map(txt).join(''); const st = p.getElementsByTagName('w:pStyle')[0]; paras.push({ t, title: !!(st && /Heading|Title|כותרת/i.test(st.getAttribute('w:val') || '')) }); }
       else rawRuns(s, 'w:t').forEach(t => paras.push({ t }));
       const images = [...f.keys()].filter(n => /^word\/media\/.*\.(png|jpe?g|gif)$/i.test(n));
       out.items.push({ part: 'word/document.xml', paras, images });
     } else if (res.kind === 'xlsx') {
-      const ss = []; const sd = parseXml(dec.decode(f.get('xl/sharedStrings.xml') || new Uint8Array()));
+      const ss = []; const sd = parseXml(decXml(f.get('xl/sharedStrings.xml') || new Uint8Array()));
       if (sd) for (const si of sd.getElementsByTagName('si')) ss.push([...si.getElementsByTagName('t')].map(txt).join(''));
-      const wb = parseXml(dec.decode(f.get('xl/workbook.xml') || new Uint8Array())); const rm = relMap(f, 'xl/workbook.xml'); const sheets = [];
+      const wb = parseXml(decXml(f.get('xl/workbook.xml') || new Uint8Array())); const rm = relMap(f, 'xl/workbook.xml'); const sheets = [];
       if (wb) for (const sh of wb.getElementsByTagName('sheet')) { const r = rm[sh.getAttribute('r:id')]; if (r && f.has(r.t)) sheets.push({ name: sh.getAttribute('name'), part: r.t }); }
       for (const n of [...f.keys()].filter(n => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort(byNum)) if (!sheets.some(s => s.part === n)) sheets.push({ name: n.match(/(sheet\d+)/)[1], part: n });
       for (const sh of sheets) {
-        const d = parseXml(dec.decode(f.get(sh.part))); const rows = [];
+        const d = parseXml(decXml(f.get(sh.part))); const rows = [], kinds = [];
         if (d) for (const row of d.getElementsByTagName('row')) {
-          const cells = [];
+          // 6.10.11: שורות ריקות שבין שורות נשמרות כשורות ריקות (קודם השורות "התכווצו" והנתונים זזו למעלה בקובץ החדש)
+          const rn = +row.getAttribute('r'); while (rn && rows.length < rn - 1 && rows.length < 100000) { rows.push([]); kinds.push([]); }
+          const cells = [], ks = [];
           for (const c of row.getElementsByTagName('c')) {
             const ref = c.getAttribute('r') || ''; const col = ref.replace(/\d+/g, ''); let ci = 0; for (const ch of col) ci = ci * 26 + ch.charCodeAt(0) - 64; ci = Math.max(ci - 1, cells.length);
             const t = c.getAttribute('t'); const v = txt(c.getElementsByTagName('v')[0]);
             cells[ci] = t === 's' ? (ss[+v] ?? '') : t === 'inlineStr' ? txt(c.getElementsByTagName('is')[0]) : v;
+            ks[ci] = t === 's' || t === 'inlineStr' || t === 'str' ? 's' : t === 'b' ? 'b' : t === 'e' ? 'e' : 'n';   // 6.10.11: סוג התא, כדי שטקסט כמו "00123" יישאר טקסט
           }
-          rows.push(cells);
+          rows.push(cells); kinds.push(ks);
         }
-        out.items.push({ part: sh.part, name: sh.name, rows });
+        out.items.push({ part: sh.part, name: sh.name, rows, kinds });
       }
     }
     return out;
@@ -332,7 +349,10 @@ const OFFICE = (() => {
       z.file('xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, k) => `<Relationship Id="rId${k + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${k + 1}.xml"/>`).join('')}</Relationships>`);
       sheets.forEach((s, k) => {
         const rtl = s.rows.some(r => r.some(v => v && isHeb(String(v))));
-        const rows = s.rows.map((r, ri) => `<row r="${ri + 1}">${r.map((v, ci) => v === undefined || v === '' ? '' : (/^-?\d+(\.\d+)?$/.test(v) ? `<c r="${colName(ci)}${ri + 1}"><v>${v}</v></c>` : `<c r="${colName(ci)}${ri + 1}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`)).join('')}</row>`).join('');
+        // 6.10.11: מספר נכתב כמספר רק כשהתא המקורי היה מספר (כולל 1.5E-3); טקסט שנראה כמו מספר ("00123", מיקוד) נשאר טקסט
+        const kindAt = (ri, ci) => s.kinds && s.kinds[ri] ? s.kinds[ri][ci] : (/^-?\d+(\.\d+)?$/.test(s.rows[ri][ci]) ? 'n' : 's');
+        const rows = s.rows.map((r, ri) => r.some(v => v !== undefined && v !== '') ? `<row r="${ri + 1}">${r.map((v, ci) => { if (v === undefined || v === '') return ''; const k = kindAt(ri, ci), ref = colName(ci) + (ri + 1);
+          return k === 'n' && String(v).trim() !== '' && isFinite(+v) ? `<c r="${ref}"><v>${+v}</v></c>` : k === 'b' && (v === '0' || v === '1') ? `<c r="${ref}" t="b"><v>${v}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${esc(v)}</t></is></c>`; }).join('')}</row>` : '').join('');
         z.file(`xl/worksheets/sheet${k + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"${rtl ? ' rightToLeft="1"' : ''}/></sheetViews><sheetData>${rows}</sheetData></worksheet>`);
       });
       return { bytes: await z.generateAsync({ type: 'uint8array', compression: 'DEFLATE' }), ext: 'xlsx', mime: KIND.xlsx.mime };

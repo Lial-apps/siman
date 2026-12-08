@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.10">סימן</b><span class="ver">6.10.10</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.11">סימן</b><span class="ver">6.10.11</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -1843,6 +1843,8 @@ window.docxRtlFloats=root=>{
   }
 };
 const dpr=()=>Math.min(window.devicePixelRatio||1,2.5);
+/* 6.10.11: קנה המידה הגדול ביותר שבו ציור העמוד לא עובר כ-16 מיליון פיקסלים (המגבלה של Safari) */
+const MAX_PX=16e6,capScale=(page,k)=>{const v=page.getViewport({scale:1}),px=v.width*v.height*k*k;return px>MAX_PX?k*Math.sqrt(MAX_PX/px):k;};
 
 /* ===================== ui helpers ===================== */
 let toastT;
@@ -1974,7 +1976,8 @@ async function renderPage(P){
   if(!P||P.renderedAt===S.zoom)return;
   const z=S.zoom;P.renderedAt=z;
   if(P.task){try{P.task.cancel();}catch(_){}}
-  const vp=P.page.getViewport({scale:z*dpr()});
+  /* 6.10.11: תקרה של כ-16 מיליון פיקסלים לציור (באייפון בהגדלה של 300% עמוד A4 הוא כ-28 מיליון, Safari מחזיר ציור ריק והעמוד נראה לבן). ה-CSS מותח את הציור לגודל העמוד */
+  const vp=P.page.getViewport({scale:capScale(P.page,z*dpr())});
   const c=document.createElement('canvas');c.width=Math.floor(vp.width);c.height=Math.floor(vp.height);
   P.task=P.page.render({canvasContext:c.getContext('2d'),viewport:vp});
   try{await P.task.promise;}catch(e){if(e&&e.name==='RenderingCancelledException')return;console.error(e);return;}
@@ -2749,6 +2752,11 @@ async function buildPdf(){
       // under the box could still be found by search and copied out of the saved file
       {const ly0=Math.min(L.y0,L.y1==null?L.base:L.y1),ly1=Math.max(L.y0,L.y1==null?L.base+L.size:L.y1);
         if((rm[P.i-1]||[]).some(r=>L.x0<r[2]&&L.x1>r[0]&&ly0<r[3]&&ly1>r[1]))continue;}
+      if(L.rot&&L.org){/* 6.10.11: שורה מעמוד מסובב: נכתבת בזווית של העמוד, מנקודת ההתחלה שלה */
+        const tw=f.widthOfTextAtSize(L.text,L.size)||1,sz=Math.max(1,Math.min(L.size,L.size*L.len/tw)),an=L.rot*Math.PI/180,co=Math.cos(an),si=Math.sin(an);
+        pg.pushOperators(PDFLib.pushGraphicsState(),PDFLib.concatTransformationMatrix(co,si,-si,co,L.org[0],L.org[1]));
+        drawAligned(pg,L.text,{x0:0,w:L.len,y:0,font:f,size:sz,color:PDFLib.rgb(0,0,0),dir:L.dir,align:L.dir==='R'?'right':'left'});
+        pg.pushOperators(PDFLib.popGraphicsState());continue;}
       const tw=f.widthOfTextAtSize(L.text,L.size)||1,sz=Math.max(1,Math.min(L.size,L.size*(L.x1-L.x0)/tw));
       drawAligned(pg,L.text,{x0:L.x0,w:L.x1-L.x0,y:L.base,font:f,size:sz,color:PDFLib.rgb(0,0,0),dir:L.dir,align:L.dir==='R'?'right':'left'});
     }
@@ -2848,6 +2856,8 @@ const removalNote=()=>{const R=S.lastRemoval;if(!R)return '';let t='';
   if(R.left)t+=`. שימו לב: ב-${R.left} עמודים ייתכן שמה שמתחת לפס השחור עדיין נמצא בקובץ`;
   return t;};
 let saving=false; // 6.10.7: שמירה אחת בכל פעם (Ctrl+S פעמיים)
+/* 6.10.11: קבצים מוצפנים בדיסק שלא כותבים עליהם (נשמר במקומם עותק מתמונות), והעותקים שנשמרו כך. נשמרים לפי ה-handle ולא ב-S, כי הלשוניות (siman-plus.js) מחליפות את S.handle בין קבצים */
+const LOCKED_SRC=new WeakSet(),RASTER_COPY=new WeakSet();
 async function savePdf(saveAs,asPdf){
   if(!S.bytes||saving)return;
   if(S.office&&!asPdf){openFmt(saveAs);return;}
@@ -2856,7 +2866,10 @@ async function savePdf(saveAs,asPdf){
   try{
     const out=await buildPdf();
     let locked=false,stale=false;
-    if(FS&&S.handle&&!saveAs){
+    /* 6.10.11: קובץ מוצפן שנבנה מחדש מתמונות (בשמירה, או אחרי סיבוב/הזזה של עמודים) לא נכתב לעולם על הקובץ המקורי בדיסק: נשמר עותק בשם "... - ערוך.pdf". מותר לכתוב רק על עותק כזה שכבר נשמר */
+    const raster=!!S.handle&&(LOCKED_SRC.has(S.handle)||(S.lastRemoval&&S.lastRemoval.locked&&!RASTER_COPY.has(S.handle)));
+    if(raster&&FS&&S.handle&&!saveAs)toast('הקובץ המקורי נעול בהצפנה, ולכן העותק השמור נבנה מתמונות של העמודים. כדי לא לדרוס את המקור, הוא נשמר כקובץ חדש');
+    if(FS&&S.handle&&!saveAs&&!raster){
       try{await writeHandle(S.handle,out);setDirty(false);toast('נשמר: '+S.name+removalNote());return;}
       catch(e){
         if(isLocked(e)){locked=true;toast(LOCKED_MSG);}
@@ -2866,9 +2879,9 @@ async function savePdf(saveAs,asPdf){
       }
     }
     busy(false); // 6.10.7: המסך נשאר חסום עד סוף הכתיבה לקובץ; נפתח רק לפני חלון השמירה
-    const name=(S.handle&&!locked)||stale?S.name:S.name.replace(/\.pdf$/i,'')+(S.office?' - חתום.pdf':' - ערוך.pdf');
+    const name=!raster&&((S.handle&&!locked)||stale)?S.name:S.name.replace(/\.pdf$/i,'')+(S.office?' - חתום.pdf':' - ערוך.pdf');
     const r=await saveBytes(name,out,'pdf');
-    if(r){if(r.handle){S.handle=r.handle;S.name=r.handle.name;$('fname').textContent=dispName(S.name);}setDirty(false);toast((locked?'הקובץ המקורי פתוח בתוכנה אחרת, לכן נשמר בשם חדש: '+dispName(r.handle?r.handle.name:name):r.handle?'נשמר: '+dispName(r.handle.name):'הקובץ נשמר')+removalNote());}
+    if(r){if(r.handle){S.handle=r.handle;S.name=r.handle.name;if(raster||S.lastRemoval.locked)RASTER_COPY.add(r.handle);$('fname').textContent=dispName(S.name);}setDirty(false);toast((raster&&r.handle&&!locked?'הקובץ המקורי מוצפן, ולכן נשמר עותק חדש: '+dispName(r.handle.name):locked?'הקובץ המקורי פתוח בתוכנה אחרת, לכן נשמר בשם חדש: '+dispName(r.handle?r.handle.name:name):r.handle?'נשמר: '+dispName(r.handle.name):'הקובץ נשמר')+removalNote());}
   }catch(e){if(e&&e.name==='AbortError')return;console.error(e);toast('השמירה נכשלה: '+(e.message||e));}
   finally{busy(false);saving=false;}
 }
@@ -4314,6 +4327,8 @@ async function getTess(){
 }
 function resetTess(){const w=tessWorker;tessWorker=null;if(w)Promise.resolve(w).then(x=>x.terminate()).catch(()=>{});}
 async function ocrPage(P){
+  /* 6.10.11: הזיהוי רץ על העמוד כפי שהוא מוצג (עם הסיבוב), כדי ש-Tesseract יקבל שורות ישרות. בעמוד מסובב כל שורה שומרת גם נקודת התחלה, אורך וזווית במרחב של העמוד (org/len/rot), והטקסט הנסתר נכתב בשמירה באותה זווית. קודם, בעמוד עם /Rotate 90 השורות נכתבו אנכיות ובגודל של כנקודה אחת */
+  const rot=((P.page.rotate||0)%360+360)%360;
   const v1=P.page.getViewport({scale:1});const scale=Math.max(2,Math.min(3.5,2600/Math.max(v1.width,v1.height)));
   const vp=P.page.getViewport({scale});const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
   const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
@@ -4339,6 +4354,10 @@ async function ocrPage(P){
     const bb=part.bbox;const[xa,ya]=vp.convertToPdfPoint(bb.x0,bb.y0),[xb,yb]=vp.convertToPdfPoint(bb.x1,bb.y1);
     const top=Math.max(ya,yb),bot=Math.min(ya,yb);
     let base=bot+(top-bot)*.2;if(l.baseline&&l.baseline.y0!=null){base=vp.convertToPdfPoint(l.baseline.x0,l.baseline.y0)[1];if(base<bot||base>top)base=bot+(top-bot)*.2;}
+    if(rot){/* 6.10.11: עמוד מסובב: הגודל והבסיס נמדדים בתמונה המוצגת, והמלבן במרחב העמוד הוא המלבן החוסם */
+      let sb=bb.y1-(bb.y1-bb.y0)*.2;if(l.baseline&&l.baseline.y0!=null&&l.baseline.y0>bb.y0&&l.baseline.y0<=bb.y1)sb=l.baseline.y0;
+      const sz=Math.max(4,Math.min((sb-bb.y0)*1.3,(bb.y1-bb.y0)*1.05)/scale),org=vp.convertToPdfPoint(bb.x0,sb);
+      lines.push({text:t,dir:paraDir(t,'R'),x0:Math.min(xa,xb),x1:Math.max(xa,xb),y0:bot,y1:top,base:bot,size:sz,font:null,y:bot,h:sz,rot,org,len:(bb.x1-bb.x0)/scale,ocrBreak:first||parts.length>1});first=false;continue;}
     const size=Math.max(4,Math.min((top-base)*1.3,(top-bot)*1.05));
     lines.push({text:t,dir:paraDir(t,'R'),x0:Math.min(xa,xb),x1:Math.max(xa,xb),y0:Math.min(bot,base-size*.28),y1:top,base,size,font:null,y:base,h:size,ocrBreak:first||parts.length>1});first=false;}}}
   P.lines=lines;P.blocks=null;P.ocr=true;P.tilted=null;
@@ -4421,13 +4440,12 @@ $('imgFile').onchange=async e=>{
 /* --- copy an area of the page as an image --- */
 async function snipRegion(P,x,y,w,h){
   try{
-    const k=Math.max(2,S.zoom*dpr())/S.zoom;
+    /* 6.10.11: מציירים רק את האזור שנבחר (הזזה של נקודת ההתחלה ב-transform), ולא את כל העמוד בהגדלה: בהגדלה גבוהה באייפון העמוד המלא עבר את מגבלת 16 מיליון הפיקסלים ויצא ריק. גם לאזור עצמו יש תקרה */
+    let k=Math.max(2,S.zoom*dpr())/S.zoom;const px=w*h*k*k;if(px>MAX_PX)k*=Math.sqrt(MAX_PX/px);
     const vp=P.page.getViewport({scale:S.zoom*k});
-    const full=document.createElement('canvas');full.width=Math.ceil(vp.width);full.height=Math.ceil(vp.height);
-    const ctx=full.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,full.width,full.height);
-    await P.page.render({canvasContext:ctx,viewport:vp}).promise;
-    const c=document.createElement('canvas');c.width=Math.round(w*k);c.height=Math.round(h*k);
-    c.getContext('2d').drawImage(full,Math.round(x*k),Math.round(y*k),c.width,c.height,0,0,c.width,c.height);
+    const c=document.createElement('canvas');c.width=Math.max(1,Math.round(w*k));c.height=Math.max(1,Math.round(h*k));
+    const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
+    await P.page.render({canvasContext:ctx,viewport:vp,transform:[1,0,0,1,-Math.round(x*k),-Math.round(y*k)]}).promise;
     const blob=await new Promise(r=>c.toBlob(r,'image/png'));
     S.clip={src:c.toDataURL('image/png'),ratio:c.height/c.width,wPt:w/S.zoom};S.copied='image';updatePaste(true);
     // 5.10.1: an area with lines of text goes to the clipboard also as text (Word / Excel / PowerPoint paste it as editable text)
@@ -4572,6 +4590,8 @@ $('thumbs').addEventListener('click',async e=>{
   const n=S.pages.length;const order=[...Array(n).keys()].map(k=>({src:0,i:k,rot:0}));
   const a=b.dataset.a;
   if(!['up','down','rot','del'].includes(a)||(a==='up'&&i===0)||(a==='down'&&i===n-1))return;
+  /* 6.10.11: טקסט שנערך או תורגם בתוך העמוד מוצג על המסך ישר, אבל בקובץ השמור היה מסתובב עם העמוד, כך שהמסך והקובץ לא תאמו. כמו בכלי העריכה, שלא עובד בעמוד מסובב, לא מסובבים עמוד כזה */
+  if(a==='rot'&&S.anns.some(x=>x.page===i&&x.type==='edit')){toast('בעמוד הזה יש טקסט שנערך או תורגם, וסיבוב עמוד כזה עדיין לא עובד. אפשר לשמור את הקובץ, לפתוח את הקובץ השמור ואז לסובב');return;}
   if(S.hasForm&&!confirm('שינוי עמודים יבטל את שדות הטופס בקובץ (הטקסט שכבר מולא יישאר כפי שהוא מוצג). להמשיך?'))return;
   if(a==='up')[order[i-1],order[i]]=[order[i],order[i-1]];
   else if(a==='down')[order[i+1],order[i]]=[order[i],order[i+1]];
@@ -4604,6 +4624,7 @@ async function rebuild(order,extra){
     const docs=[await PDFDocument.load(S.bytes,{ignoreEncryption:true})];
     // 6.10.7: קובץ מוצפן: העמודים שמועתקים ממנו יוצאים ג'יבריש בקובץ החדש, ולכן לוקחים את תמונות העמודים (עם ערכי הטופס)
     const enc=docs[0].isEncrypted;if(enc)docs[0]=await rasterDoc({});
+    if(enc&&S.handle&&!RASTER_COPY.has(S.handle))LOCKED_SRC.add(S.handle); // 6.10.11: מעכשיו S.bytes הוא גרסת התמונות, ולכן השמירה לא תכתוב על הקובץ המוצפן המקורי
     // 6.8: what was typed into the form's fields is written into the pages before they are copied (before: the
     // fields came back empty after turning, moving or deleting a page, although the message promised the text stays)
     if(S.hasForm&&!enc){try{await applyFormValues(docs[0]);docs[0].getForm().flatten();}catch(e){console.warn('form flatten',e);}}
@@ -4650,6 +4671,14 @@ async function rebuild(order,extra){
   finally{busy(false);}
 }
 /* ---------- split / extract pages ---------- */
+/* 6.10.11: שמירה לתיקייה לא דורסת קובץ קיים בלי לשאול: אם השם תפוס, מוסיפים " (2)", " (3)" וכן הלאה לפני הסיומת */
+async function freeHandle(dir,name){
+  const m=/^(.*?)(\.[^.]*)?$/.exec(name),stem=m[1],ext=m[2]||'';
+  for(let k=1;k<1000;k++){const n=k===1?name:`${stem} (${k})${ext}`;
+    try{await dir.getFileHandle(n);}catch(e){if(e&&e.name==='NotFoundError')return dir.getFileHandle(n,{create:true});if(e&&e.name==='TypeMismatchError')continue;throw e;}}
+  return dir.getFileHandle(name,{create:true});
+}
+window.freeHandle=freeHandle;
 const rangeLabel=ix=>{const a=[...ix].sort((x,y)=>x-y).map(i=>i+1);const out=[];for(let k=0;k<a.length;){let j=k;while(j+1<a.length&&a[j+1]===a[j]+1)j++;out.push(j>k?`${a[k]}-${a[j]}`:`${a[k]}`);k=j+1;}return out.join(',');};
 async function exportPages(indices,mode,names){
   if(!indices.length)return;
@@ -4664,7 +4693,7 @@ async function exportPages(indices,mode,names){
     if(files.length===1){if(await saveBytes(files[0].name,files[0].data,'pdf'))toast('נשמר');return;}
     if(FS&&window.showDirectoryPicker){
       let dir;try{dir=await showDirectoryPicker({mode:'readwrite'});}catch(e){if(e&&e.name==='AbortError')return;dir=null;}
-      if(dir){busy(true,'שומר…');for(const f of files){const h=await dir.getFileHandle(f.name,{create:true});await writeHandle(h,f.data);}busy(false);toast(`נשמרו ${files.length} קבצים בתיקייה ${dir.name}`);return;}
+      if(dir){busy(true,'שומר…');for(const f of files){const h=await freeHandle(dir,f.name);await writeHandle(h,f.data);}busy(false);toast(`נשמרו ${files.length} קבצים בתיקייה ${dir.name}`);return;}
     }
     if(await saveBytes(`${base} - ${files.length} קבצים.zip`,zip(files),'zip'))toast(`${files.length} הקבצים נשמרו בקובץ ZIP`);
   }catch(e){console.error(e);toast('הפיצול נכשל: '+(e.message||e));}
@@ -5012,7 +5041,8 @@ function sampleCanvas(c,vp,L){ // background + text colour of a text block on a 
   const hex=a=>'#'+a.map(v=>Math.max(0,Math.min(255,Math.round(v))).toString(16).padStart(2,'0')).join('');
   return{bg:hex(bg),fg:n?hex(acc.map(v=>v/n)):'#000000'};
 }
-async function renderTo(page,scale){const vp=page.getViewport({scale});const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);await page.render({canvasContext:ctx,viewport:vp}).promise;return{c,vp};}
+/* 6.10.11: גם כאן תקרה של כ-16 מיליון פיקסלים (דף גדול כמו A0 בקנה מידה 2 יצא ריק באייפון). כל ההמרות של הנקודות עוברות דרך vp */
+async function renderTo(page,scale){const vp=page.getViewport({scale:capScale(page,scale)});const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);await page.render({canvasContext:ctx,viewport:vp}).promise;return{c,vp};}
 // reads every page of the document as it will be saved (with all edits): text blocks + positions + colours
 async function analyzeForConvert(withBackground,keepDeco,progress,only){
   const built=await buildPdf();
@@ -5090,9 +5120,12 @@ async function convertLight(kind,idx){
   const base=S.name.replace(/\.pdf$/i,'');const part=idx.length===S.pages.length?'':` - ${idx.length===1?'עמוד':'עמודים'} ${rangeLabel(idx)}`;
   if(kind==='jpg'||kind==='png'){
     const files=[];
+    /* 6.10.11: התמונות נוצרות מהמסמך כמו שהוא יישמר (חתימות, טקסט, סימונים, ערכי טופס, מחיקות). קודם צוירו העמודים המקוריים, והחתימה והשינויים לא הופיעו בתמונה */
+    let bd=null;if(S.anns.length||S.hasForm){$('busyMsg').textContent='מכין את העמודים…';bd=await pdfjs.getDocument({data:await buildPdf(),isEvalSupported:false}).promise;}
+    try{
     for(const [k,i] of idx.entries()){
       $('busyMsg').textContent=`מצייר עמוד ${i+1} (${k+1} מתוך ${idx.length})…`;
-      const page=S.pages[i].page,v0=page.getViewport({scale:1});
+      const page=bd?await bd.getPage(i+1):S.pages[i].page,v0=page.getViewport({scale:1});
       // about 200 dpi, and no side longer than 4000 pixels (phones run out of memory beyond that)
       const sc=Math.min(200/72,4000/Math.max(v0.width,v0.height));const vp=page.getViewport({scale:sc});
       const c=document.createElement('canvas');c.width=Math.floor(vp.width);c.height=Math.floor(vp.height);
@@ -5101,6 +5134,7 @@ async function convertLight(kind,idx){
       const blob=await new Promise(r=>c.toBlob(r,kind==='png'?'image/png':'image/jpeg',0.9));c.width=c.height=0;
       files.push({name:`${base} - עמוד ${i+1}.${kind}`,data:new Uint8Array(await blob.arrayBuffer())});
     }
+    }finally{if(bd)bd.destroy();}
     busy(false);
     if(files.length===1){const f=files[0];const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([f.data],{type:'image/'+(kind==='png'?'png':'jpeg')}));a.download=f.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),30000);toast('נשמר: '+f.name);return;}
     const name=`${base}${part} - תמונות.zip`;if(await saveBytes(name,zip(files),'zip'))toast(`נשמרו ${files.length} תמונות: ${name}`);return;

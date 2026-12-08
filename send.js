@@ -56,6 +56,8 @@ async function checkPng(sz){const S=8,c=document.createElement('canvas');c.width
   return new Uint8Array(await (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer());}
 async function fieldPng(f,val,wPt,hPt){
   const S=4,c=document.createElement('canvas');c.width=Math.max(8,Math.round(wPt*S));c.height=Math.max(8,Math.round(hPt*S));const g=c.getContext('2d');
+  /* 6.10.11: תמונת חתימה שמגיעה מחותם אחר נטענת רק אם היא תמונה מוטמעת (data:image), כמו בתצוגה ב-sign.html. כתובת חיצונית הייתה נטענת מהרשת ו"מזהמת" את הקנבס, ואז הורדת העותק החתום נכשלה לכולם */
+  if(val.png&&!/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(val.png))return new Uint8Array(await (await new Promise(r=>c.toBlob(r,'image/png'))).arrayBuffer());
   if(val.png){const img=new Image();img.src=val.png;await img.decode();const k=Math.min(c.width/img.width,c.height/img.height);const w=img.width*k,h=img.height*k;
     g.drawImage(img,(c.width-w)/2,(c.height-h)/2,w,h);}
   else{const t=String(val.text||'');let fs=c.height*.72;g.font=`${fs}px "Heebo","Arial",sans-serif`;while(fs>6&&g.measureText(t).width>c.width*.98){fs-=1;g.font=`${fs}px "Heebo","Arial",sans-serif`;}
@@ -107,7 +109,9 @@ async function buildSigned(meta,pdfBytes){
   for(const s of meta.signers){if(s.status!=='signed'||!s.values)continue;
     for(const f of meta.fields.filter(x=>x.signer===s.n)){const val=s.values[f.id];const pg=pages[f.page];if(!val||!pg||!f.r)continue;
       const rot=((pg.getRotation().angle%360)+360)%360;const[x1,y1,x2,y2]=f.r;const minX=Math.min(x1,x2),maxX=Math.max(x1,x2),minY=Math.min(y1,y2),maxY=Math.max(y1,y2);const Wr=maxX-minX,Hr=maxY-minY;
-      if(f.type==='check'){if(!val.text&&!val.png)continue;const pngB=await checkPng(Math.max(Wr,Hr));const im=await doc.embedPng(pngB);const sz=Math.min(Wr,Hr);pg.drawImage(im,{x:minX+(Wr-sz)/2,y:minY+(Hr-sz)/2,width:sz,height:sz});continue;}
+      if(f.type==='check'){if(!val.text&&!val.png)continue;const pngB=await checkPng(Math.max(Wr,Hr));const im=await doc.embedPng(pngB);const sz=Math.min(Wr,Hr),cx=minX+(Wr-sz)/2,cy=minY+(Hr-sz)/2;
+        /* 6.10.11: ה-✓ מסתובב עם העמוד, כמו שאר השדות (קודם בעמוד מסובב הוא יצא שוכב) */
+        pg.drawImage(im,rot===90?{x:cx+sz,y:cy,width:sz,height:sz,rotate:degrees(90)}:rot===180?{x:cx+sz,y:cy+sz,width:sz,height:sz,rotate:degrees(180)}:rot===270?{x:cx,y:cy+sz,width:sz,height:sz,rotate:degrees(270)}:{x:cx,y:cy,width:sz,height:sz});continue;}
       if(!val.png&&rot===0&&String(val.text||'').trim()){const tp=await textPng(String(val.text).trim(),Wr,Hr);const im=await doc.embedPng(tp.bytes);
         pg.drawImage(im,{x:tp.rtl?maxX-tp.w:minX,y:minY,width:tp.w,height:tp.h});continue;}
       const side=rot===90||rot===270;const img=await doc.embedPng(await fieldPng(f,val,side?Hr:Wr,side?Wr:Hr));
@@ -390,15 +394,20 @@ async function open(opts){
     // נגמר זיכרון הקנבסים ועמודים יצאו ריקים), ובמסמך של יותר מ-15 עמודים ברזולוציה 1
     const dpr=pdf.numPages>15?1:Math.min(2,devicePixelRatio||1),q=[];let busyR=false;
     const pump=async()=>{if(busyR)return;busyR=true;
-      while(q.length){const x=q.shift();try{x.cv.width=x.vp.width*dpr;x.cv.height=x.vp.height*dpr;await x.pg.render({canvasContext:x.cv.getContext('2d'),viewport:x.pg.getViewport({scale:x.sc*dpr})}).promise;}catch(e){console.warn('page render',e);}}
+      while(q.length){const x=q.shift();if(!x.near||x.drawn)continue;try{x.cv.width=x.vp.width*dpr;x.cv.height=x.vp.height*dpr;x.drawn=true;x.rendering=true;await x.pg.render({canvasContext:x.cv.getContext('2d'),viewport:x.pg.getViewport({scale:x.sc*dpr})}).promise;}catch(e){console.warn('page render',e);}x.rendering=false;
+        if(!x.near){x.cv.width=x.cv.height=0;x.drawn=false;}}
       busyR=false;};
-    const io='IntersectionObserver' in window?new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){io.unobserve(e.target);q.push(e.target._r);}pump();},{root:P,rootMargin:'800px 0px'}):null;u.io=io;
+    /* 6.10.11: עמוד שהתרחק מהתצוגה משוחרר (הציור מתאפס) ומצויר שוב כשחוזרים אליו. קודם כל עמוד שצויר נשאר בזיכרון עד הסגירה (100 עמודים: מאות MB) */
+    const io='IntersectionObserver' in window?new IntersectionObserver(es=>{for(const e of es){const x=e.target._r;if(!x)continue;
+        if(e.isIntersecting){x.near=true;if(!x.drawn&&!q.includes(x))q.push(x);}
+        else{x.near=false;if(x.drawn&&!x.rendering){x.cv.width=x.cv.height=0;x.drawn=false;}}}
+      pump();},{root:P,rootMargin:'1200px 0px'}):null;u.io=io;
     for(let i=1;i<=pdf.numPages;i++){const pg=await pdf.getPage(i);const v1=pg.getViewport({scale:1});const sc=avail/v1.width;const vp=pg.getViewport({scale:sc});
       const box=document.createElement('div');box.className='s-page';box.style.width=vp.width+'px';box.style.height=vp.height+'px';box.dataset.p=i-1;
       const cv=document.createElement('canvas');cv.dir='ltr';cv.style.direction='ltr';box.append(cv);
       const lay=document.createElement('div');lay.className='s-lay';box.append(lay);const pn=document.createElement('span');pn.className='s-pn';pn.textContent=`עמוד ${i} מתוך ${pdf.numPages}`;box.append(pn);P.append(box);
       u.pages.push({vp,box,lay,page:pg});
-      box._r={pg,cv,vp,sc};if(io)io.observe(box);else{q.push(box._r);pump();}
+      box._r={pg,cv,vp,sc,near:!io};if(io)io.observe(box);else{q.push(box._r);pump();}
     }
   }catch(e){busy(false);u.dirty=false;close();throw new Error('לא הצלחתי לקרוא את המסמך: '+(e.message||e));}
   busy(false);
@@ -653,7 +662,7 @@ async function list(o){
     if(id.one||id.all||id.zip){
       try{const parts=await groupPdfs(r,id.one?id.rid:null);busy(false);if(!parts.length){say('לא נמצאו חתימות',1);return;}
         const clean=t=>String(t).replace(/[\\/:*?"<>|]+/g,' ').trim().slice(0,80);
-        const save=async(name,bytes,kind)=>{if(o.save)await o.save(name,bytes,kind);else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes]));a.download=name;a.click();}};
+        const save=async(name,bytes,kind)=>{if(o.save)await o.save(name,bytes,kind);else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([bytes]));a.download=name;a.click();/* 6.10.11: הכתובת הזמנית משוחררת אחרי ההורדה */setTimeout(()=>URL.revokeObjectURL(a.href),30000);}};
         if(id.one){const p=parts[0];await save(`${clean(r.title)} - ${clean(p.x.name)}.pdf`,p.bytes,'pdf');return;}
         if(id.zip){const used=new Set();const files=parts.map(p=>{let n=`${clean(p.x.name)}${p.x.extra?' - '+clean(p.x.extra):''}.pdf`,k=2;while(used.has(n))n=n.replace(/( \(\d+\))?\.pdf$/,` (${k++}).pdf`);used.add(n);return{name:n,data:p.bytes};});
           await save(`${clean(r.title)} - חתימות.zip`,window.zip(files),'zip');return;}
@@ -666,7 +675,7 @@ async function list(o){
     if(id.rm){if(!confirm(`למחוק את "${r.title}" מהשרת? הקישורים יפסיקו לעבוד.`))return;try{/* 6.10.7: מחיקה בחלקים, עד שהשרת אומר שלא נשאר עוד */for(let i=0;i<20;i++){const j=await api(`/${r.id}?k=${encodeURIComponent(r.k)}`,{method:'DELETE'});if(!j||!j.more)break;}}catch(err){if(!/לא נמצא/.test(err.message)){say(err.message,1);return;}}
       listSet(listGet().filter(x=>x.id!==r.id));return list(o);}
     if(id.dl){busy(true,'בונה את המסמך החתום…');try{const pdf=await getPdf(r.id,{k:r.k});const out=await buildSigned(r.meta,pdf);busy(false);
-      const name=`${r.title} - חתום.pdf`;if(o.save)await o.save(name,out,'pdf');else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out],{type:'application/pdf'}));a.download=name;a.click();}}
+      const name=`${r.title} - חתום.pdf`;if(o.save)await o.save(name,out,'pdf');else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out],{type:'application/pdf'}));a.download=name;a.click();/* 6.10.11 */setTimeout(()=>URL.revokeObjectURL(a.href),30000);}}
       catch(err){busy(false);say('לא הצלחתי לבנות את המסמך: '+(err.message||err),1);}}
   });
 }

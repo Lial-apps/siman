@@ -51,6 +51,32 @@ async function tokState(rec, tok) {
   const t = String(tok || '');
   return t && t.length <= 80 && sameText(rec.tokh, await hashTok(t)) ? 'ok' : 'no';
 }
+// 6.10.11: מונים אטומיים ב-D1 (env.DB = אותו מסד של siman-ai, הטבלה ai_usage) — לכל כתובת IP לשעה.
+// day = השעה ב-UTC ("2026-12-08T13"), כך שהניקוי של siman-ai (day < לפני 3 ימים) מוחק גם אותם.
+// מחזיר את המספר אחרי ההוספה, או null כשאין DB או שה-DB לא עונה (ואז ההתנהגות כמו קודם).
+const LIM = { reg: 120, status: 300, adminFails: 10 };   // לשעה, לכל כתובת IP (120: כיתה שלמה מאחורי אותה רשת)
+let usageReady = null;
+const hourNow = () => new Date().toISOString().slice(0, 13);
+async function bump(env, k, w = 1, hour = hourNow()) {
+  if (!env.DB) return null;
+  try {
+    if (!usageReady) usageReady = env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_usage (day TEXT NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, k))').run()
+      .catch(e => { usageReady = null; throw e; });
+    await usageReady;
+    const st = env.DB.prepare('INSERT INTO ai_usage (day, k, n) VALUES (?, ?, ?) ON CONFLICT (day, k) DO UPDATE SET n = n + excluded.n RETURNING n');
+    const out = await env.DB.batch([st.bind(hour, k, w)]);
+    const n = out[0] && out[0].results && out[0].results[0] && out[0].results[0].n;
+    return Number.isFinite(n) ? n : null;
+  } catch (_) { return null; }
+}
+// כתובת IPv6 נספרת לפי ה-/64 שלה (כמו ב-siman-ai)
+function clientIp(req) {
+  const ip = req.headers.get('CF-Connecting-IP') || 'unknown';
+  if (!ip.includes(':')) return ip;
+  const [a, b] = ip.toLowerCase().split('::'), head = a ? a.split(':') : [], tail = b ? b.split(':') : [];
+  const full = b === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
+  return full.slice(0, 4).map(x => x.replace(/^0+(?=.)/, '') || '0').join(':') + '::/64';
+}
 async function readBody(req) {
   // the app sends text/plain (also used by sendBeacon), older versions send application/json
   try { return JSON.parse(await req.text()); } catch { return null; }
@@ -72,6 +98,9 @@ export default {
     // a sign-up (or a settings change) from the app
     if (url.pathname === '/register' && req.method === 'POST') {
       if (!ALLOWED.includes(origin)) return new Response('forbidden', { status: 403, headers: cors });
+      // 6.10.11: מגבלה לכל כתובת IP לשעה, לפני כל גישה ל-KV (כל מייל חדש הוא כתיבה ל-KV)
+      const rn = await bump(env, 'rg:' + clientIp(req));
+      if (rn != null && rn > LIM.reg) return new Response('too many', { status: 429, headers: cors });
       const d = await readBody(req);
       if (!d) return new Response('bad request', { status: 400, headers: cors });
       const mail = cleanMail(d.mail);
@@ -82,11 +111,14 @@ export default {
       const ts = await tokState(old, d.tok);
       if (ts === 'no') { const t0 = old.trialStart || now; return json({ ok: true, trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
       const tok = ts === 'new' ? randTok() : '';
+      // 6.10.11: רשומה ישנה בלי קוד (לפני 6.9.10): המייל לבדו לא מוכיח בעלות, אז השם וההסכמה לעדכונים
+      // נשארים כפי שהם. המכשיר מקבל קוד, והשינוי הבא שלו (עם הקוד) כבר נשמר.
+      const legacy = !!old && !old.tokh;
       const rec = {
         ...(old || {}),
         mail,
-        name: String(d.name || '').slice(0, 60),
-        news: !!d.news,
+        name: legacy ? String(old.name || '') : String(d.name || '').slice(0, 60),
+        news: legacy ? !!old.news : !!d.news,
         platform: String(d.platform || '').slice(0, 20),
         lang: String(d.lang || '').slice(0, 20),
         first: old ? old.first : now,
@@ -102,6 +134,9 @@ export default {
     // once a day from the app: launch-period status + feature counts
     if (url.pathname === '/status' && req.method === 'POST') {
       if (!ALLOWED.includes(origin)) return new Response('forbidden', { status: 403, headers: cors });
+      // 6.10.11: מגבלה נדיבה לכל כתובת IP לשעה, לפני כל גישה ל-KV (גם /status יוצר רשומה למייל חדש)
+      const sn = await bump(env, 'rs:' + clientIp(req));
+      if (sn != null && sn > LIM.status) return new Response('too many', { status: 429, headers: cors });
       const d = await readBody(req);
       if (!d) return new Response('bad request', { status: 400, headers: cors });
       const mail = cleanMail(d.mail);
@@ -141,7 +176,8 @@ export default {
       const mail = cleanMail(d && d.mail);
       if (!validMail(mail)) return new Response('bad mail', { status: 400, headers: cors });
       const rec = await env.USERS.get('u:' + mail, 'json');
-      if (rec && (await tokState(rec, d.tok)) === 'no') return json({ error: 'other device' }, 403);
+      // 6.10.11: מחיקה רק עם הקוד של המכשיר ('ok'). קודם רשומה ישנה בלי קוד ('new') נמחקה לפי המייל לבדו.
+      if (rec && (await tokState(rec, d.tok)) !== 'ok') return json({ error: 'other device' }, 403);
       await env.USERS.delete('u:' + mail);
       return json({ ok: true });
     }
@@ -152,13 +188,17 @@ export default {
     if (url.pathname === '/admin' && req.method === 'POST') {
       // 6.10.7: הגנה מניחוש המפתח — 10 ניסיונות שגויים לכתובת בשעה, אחר כך 429 בלי לבדוק
       const af = 'af:' + (req.headers.get('CF-Connecting-IP') || 'unknown');
-      const fails = parseInt(await env.USERS.get(af), 10) || 0;
-      if (fails >= 10) return new Response('too many', { status: 429, headers: cors });
+      // 6.10.11: עם D1 — סופרים לפני הבדיקה (אטומי), ומחזירים את הספירה כשהמפתח נכון. קודם 500 ניחושים
+      // מקבילים קראו כולם 0 מה-KV. בלי D1 (או כשהוא לא עונה) — ה-KV כמו קודם.
+      const afHour = hourNow(), afN = await bump(env, 'af:' + clientIp(req), 1, afHour);
+      const fails = afN != null ? afN - 1 : (parseInt(await env.USERS.get(af), 10) || 0);
+      if (fails >= LIM.adminFails) return new Response('too many', { status: 429, headers: cors });
       const d = await readBody(req);
       if (!env.ADMIN_KEY || !d || !sameText(d.key, env.ADMIN_KEY)) {
-        await env.USERS.put(af, String(fails + 1), { expirationTtl: 3600 });
+        if (afN == null) await env.USERS.put(af, String(fails + 1), { expirationTtl: 3600 });
         return new Response('forbidden', { status: 403, headers: cors });
       }
+      if (afN != null) await bump(env, 'af:' + clientIp(req), -1, afHour);   // 6.10.11: מפתח נכון לא נספר ככישלון
       const cursor = typeof d.cursor === 'string' && d.cursor ? d.cursor : undefined;
       const r = await env.USERS.list({ prefix: 'u:', limit: 300, cursor });
       const vals = await Promise.all(r.keys.map(k => env.USERS.get(k.name, 'json')));

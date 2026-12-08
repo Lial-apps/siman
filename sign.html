@@ -168,7 +168,7 @@ async function startGroup(){
   $('main').innerHTML=`<div class="card">${head}${M.note&&!M.owner&&!M.open.closed?`<div class="note">${esc(M.note)}</div>`:''}</div><div class="pages" id="pages"></div><div id="after"></div>`;
   $('main').querySelectorAll('[data-mine]').forEach(a=>a.onclick=async e=>{e.preventDefault();a.textContent='מכין…';
     try{const m=await SS.getMeta(ID,{g:AUTH.g,r:a.dataset.mine});const bytes=await SS.buildSigned(m,PDF);const n=`${M.title} - ${m.signers[0].name} - חתום.pdf`;
-      const x=document.createElement('a');x.href=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));x.download=n;document.body.append(x);x.click();x.remove();}
+      const x=document.createElement('a');x.href=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));x.download=n;document.body.append(x);x.click();x.remove();/* 6.10.11: הכתובת הזמנית משוחררת אחרי ההורדה */setTimeout(()=>URL.revokeObjectURL(x.href),30000);}
     catch(err){alert(err.message||err);}a.textContent='עותק חתום';});
   await renderPages();
   if(M.me===0&&!M.open.closed){
@@ -182,12 +182,36 @@ async function startGroup(){
     drawFields();dockSign(M.fields);
   }else{drawFields();dockDone(null);}
 }
+/* 6.10.11: קודם כל עמוד צויר מראש בגודל מלא, וכל הציורים נשארו בזיכרון (חוזה של 100 עמודים באייפון: כ-480MB), והשדות ופס החתימה הופיעו רק אחרי שכל העמודים צוירו.
+   עכשיו נבנות קודם המסגרות של כל העמודים בגודל הנכון (aspect-ratio), והשדות ופס החתימה מופיעים מיד. עמוד מצויר רק כשהוא מתקרב למסך,
+   ועמוד שהתרחק משוחרר (הציור מתאפס) ומצויר שוב כשחוזרים אליו. השדות ממוקמים באחוזים מתוך המסגרת, ולא תלויים בציור */
+let pageIO=null;
 async function renderPages(){
   const lib=window.pdfjsLib||window['pdfjs-dist/build/pdf'];lib.GlobalWorkerOptions.workerSrc='pdf.worker.min.js';
-  const doc=await lib.getDocument({data:PDF.slice(0),isEvalSupported:false}).promise;const box=$('pages');const W=Math.min(900,box.clientWidth||innerWidth-20);
-  for(let i=1;i<=doc.numPages;i++){const pg=await doc.getPage(i);const v1=pg.getViewport({scale:1});const dpr=Math.min(2.5,devicePixelRatio||1);const vp=pg.getViewport({scale:W/v1.width*dpr});
-    const el=document.createElement('div');el.className='page';el.style.aspectRatio=`${v1.width}/${v1.height}`;const cv=document.createElement('canvas');cv.dir='ltr';cv.style.direction='ltr';cv.width=vp.width;cv.height=vp.height;el.append(cv);box.append(el);pages.push(el);
-    await pg.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise;}
+  const doc=await lib.getDocument({data:PDF.slice(0),isEvalSupported:false}).promise;const box=$('pages');
+  const items=[];
+  for(let i=1;i<=doc.numPages;i++){const pg=await doc.getPage(i);const v1=pg.getViewport({scale:1});
+    const el=document.createElement('div');el.className='page';el.style.aspectRatio=`${v1.width}/${v1.height}`;const cv=document.createElement('canvas');cv.dir='ltr';cv.style.direction='ltr';cv.width=cv.height=0;el.append(cv);box.append(el);pages.push(el);
+    items.push({pg,v1,el,cv,task:null,drawn:false,near:false});}
+  const queue=[];let running=false;
+  const pump=async()=>{if(running)return;running=true;
+    while(queue.length){const it=queue.shift();if(!it.near||it.drawn)continue;
+      const dpr=Math.min(2.5,devicePixelRatio||1),W=Math.min(900,it.el.clientWidth||box.clientWidth||innerWidth-20);
+      /* 6.10.11: לא יותר מכ-16 מיליון פיקסלים לציור אחד (מעבר לזה Safari מחזיר ציור ריק) */
+      let k=W/it.v1.width*dpr;const px=it.v1.width*it.v1.height*k*k;if(px>16e6)k*=Math.sqrt(16e6/px);
+      const vp=it.pg.getViewport({scale:k}),c=document.createElement('canvas');c.dir='ltr';c.style.direction='ltr';c.width=Math.floor(vp.width);c.height=Math.floor(vp.height);
+      it.task=it.pg.render({canvasContext:c.getContext('2d'),viewport:vp});
+      try{await it.task.promise;}catch(_){it.task=null;c.width=c.height=0;continue;}
+      it.task=null;if(!it.near){c.width=c.height=0;continue;}
+      it.cv.width=it.cv.height=0;it.cv.replaceWith(c);it.cv=c;it.drawn=true;}
+    running=false;};
+  if(pageIO)pageIO.disconnect();
+  if(!('IntersectionObserver' in window)){items.forEach(it=>{it.near=true;queue.push(it);});pump();return;}
+  pageIO=new IntersectionObserver(es=>{for(const e of es){const it=items.find(x=>x.el===e.target);if(!it)continue;
+      if(e.isIntersecting){it.near=true;if(!it.drawn&&!queue.includes(it))queue.push(it);}
+      else{it.near=false;if(it.task)it.task.cancel();if(it.drawn){it.cv.width=it.cv.height=0;it.drawn=false;}}}
+    pump();},{rootMargin:'1500px 0px'});
+  items.forEach(it=>pageIO.observe(it.el));
 }
 function drawFields(){
   for(const el of document.querySelectorAll('.f'))el.remove();

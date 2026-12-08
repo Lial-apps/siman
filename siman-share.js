@@ -45,6 +45,29 @@ function cleanValues(v, allowed) {
   }
   return out;
 }
+// 6.10.11: מונה המסמכים היומי לכל חיבור — אטומי, בטבלה ai_usage של אותו מסד D1 ש-siman-ai משתמש בו (מפתח sh:<hash>).
+// מחזיר את המספר אחרי ההוספה, או null כשאין DB או שה-DB לא עונה (ואז נשארים עם ה-KV, כמו קודם).
+let usageReady = null;
+async function countShare(env, ip, day) {
+  if (!env.DB) return null;
+  try {
+    if (!usageReady) usageReady = env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_usage (day TEXT NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, k))').run()
+      .catch(e => { usageReady = null; throw e; });
+    await usageReady;
+    const st = env.DB.prepare('INSERT INTO ai_usage (day, k, n) VALUES (?, ?, 1) ON CONFLICT (day, k) DO UPDATE SET n = n + 1 RETURNING n');
+    const out = await env.DB.batch([st.bind(day, 'sh:' + await sha(ip))]);
+    const n = out[0] && out[0].results && out[0].results[0] && out[0].results[0].n;
+    return Number.isFinite(n) ? n : null;
+  } catch (_) { return null; }
+}
+// 6.10.11: כתובת IPv6 נספרת לפי ה-/64 שלה (כמו ב-siman-ai), כדי שאי אפשר יהיה להחליף כתובת בתוך אותו בית
+function clientIp(req) {
+  const ip = req.headers.get('CF-Connecting-IP') || 'unknown';
+  if (!ip.includes(':')) return ip;
+  const [a, b] = ip.toLowerCase().split('::'), head = a ? a.split(':') : [], tail = b ? b.split(':') : [];
+  const full = b === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
+  return full.slice(0, 4).map(x => x.replace(/^0+(?=.)/, '') || '0').join(':') + '::/64';
+}
 const who = (req, tz) => ({ ip: req.headers.get('CF-Connecting-IP') || '', ua: clip(req.headers.get('User-Agent'), 300), country: (req.cf && req.cf.country) || '', tz: clip(tz, 60) });
 
 export default {
@@ -80,7 +103,10 @@ export default {
       if (!id && req.method === 'POST') {
         if (!ALLOWED.includes(origin)) return fail('forbidden', 403);
         const day = new Date().toISOString().slice(0, 10), rk = `rl:${await sha(ip)}:${day}`;
-        const used = +(await env.DOCS.get(rk) || 0);
+        // 6.10.11: מונה אטומי ב-D1 (env.DB) לפני שנשמר משהו — קריאה ואז כתיבה ב-KV נתנה ל-1000 בקשות מקבילות לקרוא כולן 0.
+        // בלי DB (או כשה-DB לא עונה): ה-KV כמו קודם.
+        const dbN = await countShare(env, clientIp(req), day);
+        const used = dbN == null ? +(await env.DOCS.get(rk) || 0) : dbN - 1;
         if (used >= MAX_PER_DAY) return fail('יותר מדי מסמכים נשלחו היום מהחיבור הזה. אפשר לנסות שוב מחר.', 429);
         const fd = await req.formData(); let meta;
         try { meta = JSON.parse(fd.get('meta') || '{}'); } catch { return fail('bad meta'); }
@@ -126,7 +152,7 @@ export default {
         await env.DOCS.put('f:' + newId, pdf, { expirationTtl: TTL });
         if (orig) await env.DOCS.put('o:' + newId, orig.bytes, { expirationTtl: TTL });
         await env.DOCS.put('m:' + newId, JSON.stringify(doc), { expirationTtl: TTL });
-        await env.DOCS.put(rk, String(used + 1), { expirationTtl: 2 * 24 * 3600 });
+        if (dbN == null) await env.DOCS.put(rk, String(used + 1), { expirationTtl: 2 * 24 * 3600 });   // 6.10.11: רק בלי D1
         return json({ id: newId, owner, view, expires: doc.expires, signers: signers.map(s => ({ n: s.n, name: s.name, token: s.token })) });
       }
       if (!id || !/^[a-z0-9]{6,40}$/.test(id)) return fail('not found', 404);

@@ -184,6 +184,8 @@ function ensureStyles(files){
   let s=txt(files,'word/styles.xml');
   if(!s){s=XML_HEAD+`<w:styles xmlns:w="${W}"></w:styles>`;put(files,'word/styles.xml',s);
     ctEnsureOverride(files,'word/styles.xml',OX+'wordprocessingml.styles+xml');addRel(files,'word/document.xml',RT.styles,'styles.xml');}
+  // 6.10.11: שורש ריק שנסגר בעצמו (<w:styles …/>): נפתח, כדי שהסגנונות של הסרגל ייכנסו (קודם הוספתם נכשלה בשקט)
+  if(/<w:styles\b[^>]*\/>\s*$/.test(s)){s=s.replace(/<w:styles\b([^>]*?)\s*\/>\s*$/,(m,a)=>`<w:styles${a}></w:styles>`);put(files,'word/styles.xml',s);}
   const d=parseXml(s);const have=readStyles(d);
   const normal=have.find(x=>x.type==='paragraph'&&x.def)||have.find(x=>x.name==='normal');
   const ids=new Set(have.map(x=>x.id));let add='';
@@ -208,6 +210,8 @@ function ensureNumbering(files,docPart){
   if(!s){s=XML_HEAD+`<w:numbering xmlns:w="${W}"></w:numbering>`;
     ctEnsureOverride(files,'word/numbering.xml',OX+'wordprocessingml.numbering+xml');
     const rels=txt(files,relsPathOf(docPart))||'';if(!rels.includes(RT.numbering))addRel(files,docPart,RT.numbering,'numbering.xml');}
+  // 6.10.11: שורש ריק שנסגר בעצמו (<w:numbering …/>): נפתח; קודם הרשימות של סימן לא נכנסו, והתבליטים הפנו למספור שלא קיים
+  s=s.replace(/<w:numbering\b([^>]*?)\s*\/>\s*$/,(m,a)=>`<w:numbering${a}></w:numbering>`);
   // 6.10.7: הרשימות של סימן מסומנות בשם (SimanBullets / SimanNumbers): אם כבר יש אותן בקובץ, משתמשים בהן ולא מוסיפים עוד זוג בכל פתיחה
   const mine=nm=>{for(const m of s.matchAll(/<w:abstractNum\b[^>]*w:abstractNumId="(\d+)"[^>]*>([\s\S]*?)<\/w:abstractNum>/g))if(new RegExp(`<w:name w:val="${nm}"\\s*/>`).test(m[2]))return m[1];return null;};
   const numOf=a=>{const m=a&&new RegExp(`<w:num\\b[^>]*w:numId="(\\d+)"[^>]*>\\s*<w:abstractNumId w:val="${a}"\\s*/>\\s*</w:num>`).exec(s);return m?+m[1]:null;};
@@ -371,9 +375,11 @@ async function prepare(bytes){
   // page geometry (last section)
   const sect=kids(body,'sectPr').pop()||null;
   const pg=kid(sect,'pgSz'),mg=kid(sect,'pgMar');
+  // 6.10.11: שוליים של 0 הם ערך אמיתי (נייר מכתבים, מדבקות); קודם 0 נקרא כ"אין ערך" והפך ל-1440 על המסך ובשמירה אחרי שינוי עמוד
+  const tw=(v,d)=>v==null||v===''||!isFinite(+v)?d:+v;
   const page={w:+wAttr(pg,'w')||11906,h:+wAttr(pg,'h')||16838,landscape:wAttr(pg,'orient')==='landscape',
-    top:+wAttr(mg,'top')||1440,bottom:+wAttr(mg,'bottom')||1440,left:+(wAttr(mg,'left')??1440),right:+(wAttr(mg,'right')??1440),
-    header:+wAttr(mg,'header')||708,footer:+wAttr(mg,'footer')||708};
+    top:tw(wAttr(mg,'top'),1440),bottom:tw(wAttr(mg,'bottom'),1440),left:tw(wAttr(mg,'left'),1440),right:tw(wAttr(mg,'right'),1440),
+    header:tw(wAttr(mg,'header'),708),footer:tw(wAttr(mg,'footer'),708)};
   // default font and size
   const def=defaultsOf(files,sdoc,heb);
   // theme fonts for Hebrew (docx-preview knows only the Latin ones)
@@ -1876,9 +1882,19 @@ function listXml(list,ctx,lvl){
   for(const li of list.children){
     if(li.tagName!=='LI'){x+=exportContainer({childNodes:[li]},ctx);continue;}
     const blocks=[...li.children].filter(c=>PARA.test(c.tagName)&&c.tagName!=='LI');
-    if(blocks.length)blocks.forEach((b,i)=>{x+=paraXml(b,ctx,i===0?{list:{id,lvl}}:{});});
-    else x+=paraXml(li,ctx,{list:{id,lvl}});
-    for(const sub of li.children)if(/^(UL|OL)$/.test(sub.tagName))x+=listXml(sub,ctx,Math.min(8,lvl+1));
+    // 6.10.11: הכול נכתב לפי הסדר: פסקאות, רשימות פנימיות, טבלאות, ו-DIV או טקסט שבין הפסקאות. קודם טבלה בתוך פריט
+    // ברשימה (וגם DIV ליד פסקה, למשל מהדבקה מאתר) ירדו בשמירה בלי שום הודעה
+    if(blocks.length){let first=true,loose=[];
+      const flush=()=>{if(loose.length){x+=exportContainer({childNodes:loose},ctx);loose=[];}};
+      for(const c of [...li.childNodes]){
+        if(c.nodeType===1&&PARA.test(c.tagName)&&c.tagName!=='LI'){flush();x+=paraXml(c,ctx,first?{list:{id,lvl}}:{});first=false;}
+        else if(c.nodeType===1&&/^(UL|OL)$/.test(c.tagName)){flush();x+=listXml(c,ctx,Math.min(8,lvl+1));}
+        else if(c.nodeType===1&&c.tagName==='TABLE'){flush();x+=tableXml(c,ctx);}
+        else loose.push(c);
+      }
+      flush();continue;}
+    x+=paraXml(li,ctx,{list:{id,lvl}});
+    for(const sub of li.children)if(/^(UL|OL)$/.test(sub.tagName))x+=listXml(sub,ctx,Math.min(8,lvl+1));else if(sub.tagName==='TABLE')x+=tableXml(sub,ctx);
   }
   return x;
 }

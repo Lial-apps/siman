@@ -144,6 +144,8 @@ function build(){
   dlg.querySelector('#msGo').onclick=()=>st.tab==='merge'?doMerge():doSplit();
 }
 function close(){if(!dlg||!dlg.open)return;dlg.close();
+  /* 6.10.11: מנקים את תוכן החלון ועוצרים את ציור התמונות הקטנות, כדי שלא ימשיך לצייר ולהחזיק זיכרון אחרי הסגירה */
+  if(splitIO){splitIO.disconnect();splitIO=null;}const mb=dlg.querySelector('#msBody');if(mb)mb.replaceChildren();
   if(st){for(const x of st.extra)try{x.doc&&x.doc.destroy();}catch(_){}
     // the page selection carries over to the "pages" panel
     if(typeof S!=='undefined'&&S.sel){S.sel=new Set(st.sel);try{updateSel();}catch(_){}}}
@@ -231,11 +233,23 @@ function renderSplit(body){
     b.innerHTML=`<span class="c"></span><small>${esc(L.pageN(i+1))}</small><span class="ck">${I.check}</span>`;
     b.onclick=()=>{if(st.sel.has(i))st.sel.delete(i);else st.sel.add(i);paintSel();syncSplit();};grid.append(b);});
   paintSel();syncSplit();
-  (async()=>{for(let i=0;i<n;i++){const slot=grid.querySelector(`.ms-pg[data-i="${i}"] .c`);if(!slot||!slot.isConnected)return;
-    const P=S.pages[i];try{const v1=P.page.getViewport({scale:1});const dpr=Math.min(2,devicePixelRatio||1);const sc=Math.min(120/v1.width,160/v1.height);const v=P.page.getViewport({scale:sc*dpr});
-      const c=document.createElement('canvas');c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);c.style.width=Math.ceil(v.width/dpr)+'px';c.style.height=Math.ceil(v.height/dpr)+'px';
-      await P.page.render({canvasContext:c.getContext('2d'),viewport:v}).promise;if(slot.isConnected){slot.innerHTML='';slot.append(c);}}catch(_){}}})();
+  /* 6.10.11: תמונה קטנה של עמוד מצוירת רק כשהעמוד מתקרב לתצוגה (כמו renderThumbs באפליקציה). קודם כל העמודים צוירו בלולאה אחת,
+     והלולאה המשיכה גם אחרי סגירת החלון */
+  if(splitIO)splitIO.disconnect();
+  const queue=[];let drawing=false;
+  const draw=async()=>{if(drawing)return;drawing=true;
+    while(queue.length){const i=queue.shift(),slot=grid.querySelector(`.ms-pg[data-i="${i}"] .c`);if(!slot||!slot.isConnected||slot.firstChild||!dlg.open)continue;
+      const P=S.pages[i];if(!P||!P.page)continue;
+      try{const v1=P.page.getViewport({scale:1});const dpr=Math.min(2,devicePixelRatio||1);const sc=Math.min(120/v1.width,160/v1.height);const v=P.page.getViewport({scale:sc*dpr});
+        const c=document.createElement('canvas');c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);c.style.width=Math.ceil(v.width/dpr)+'px';c.style.height=Math.ceil(v.height/dpr)+'px';
+        await P.page.render({canvasContext:c.getContext('2d'),viewport:v}).promise;if(slot.isConnected&&!slot.firstChild)slot.append(c);else c.width=c.height=0;}catch(_){}}
+    drawing=false;};
+  const slots=[...grid.querySelectorAll('.ms-pg')];
+  if(!('IntersectionObserver' in window)){slots.forEach(b=>queue.push(+b.dataset.i));draw();return;}
+  splitIO=new IntersectionObserver(es=>{for(const e of es)if(e.isIntersecting){splitIO.unobserve(e.target);queue.push(+e.target.dataset.i);}draw();},{root:body,rootMargin:'400px 0px'});
+  slots.forEach(b=>splitIO.observe(b));
 }
+let splitIO=null;
 function paintSel(){const L=T2();dlg.querySelectorAll('.ms-pg').forEach(b=>b.setAttribute('aria-checked',st.sel.has(+b.dataset.i)));const c=dlg.querySelector('#msCount');if(c)c.textContent=st.sel.size?L.selected(st.sel.size):'';}
 function parseRanges(s,n){const out=[];for(const part of String(s).split(/[,;،]+/)){const p=part.trim();if(!p)continue;const m=/^(\d+)\s*[-–—]\s*(\d+)$/.exec(p)||/^(\d+)$/.exec(p);if(!m)return null;
   let a=+m[1],b=m[2]!==undefined?+m[2]:a;if(a>b)[a,b]=[b,a];if(a<1||b>n)return null;const g=[];for(let i=a;i<=b;i++)g.push(i-1);out.push(g);}return out.length?out:null;}
@@ -271,7 +285,7 @@ async function exportGroups(gs){
     for(const g of gs){const d=await PDFLib.PDFDocument.create();(await d.copyPages(src,g)).forEach(p=>d.addPage(p));out.push({name:`${base} - ${rangeLabel(g).replace(/,/g,'_')}.pdf`,data:await d.save()});}
     busy(false);
     if(window.showDirectoryPicker){let dir;try{dir=await showDirectoryPicker({mode:'readwrite'});}catch(e){if(e&&e.name==='AbortError')return;dir=null;}
-      if(dir){busy(true,'…');for(const f of out){const h=await dir.getFileHandle(f.name,{create:true});await writeHandle(h,f.data);}busy(false);toast(L.saved(out.length));return;}}
+      if(dir){busy(true,'…');for(const f of out){/* 6.10.11: שם תפוס מקבל " (2)" במקום לדרוס */const h=typeof freeHandle==='function'?await freeHandle(dir,f.name):await dir.getFileHandle(f.name,{create:true});await writeHandle(h,f.data);}busy(false);toast(L.saved(out.length));return;}}
     if(await saveBytes(`${base} - ${out.length}.zip`,zip(out),'zip'))toast(L.savedZip(out.length));
   }catch(e){console.error(e);toast(L.fail+(e.message||e));}
   finally{busy(false);}

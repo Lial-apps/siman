@@ -333,7 +333,8 @@ const PASS_TTL = 6 * 3600;                                                     /
 // share and a request that failed gives its unit back, so a printed page costs 1 and a handwritten page about 6.
 // 6.9.10: helper steps (page edges, turning, the second look) have their own, much larger share per device
 // (helper), so a person never meets it but one pass can no longer call them without end.
-const LIMITS = { device: 200, ip: 500, all: 0, pass: 25, helper: 2000 };       // per day (UTC); pass = new passes per address
+const LIMITS = { device: 200, ip: 500, all: 0, pass: 25, helper: 2000, helperIp: 3000 };   // per day (UTC); pass = new passes per address
+// 6.10.11: helperIp — תקרה יומית לצעדי עזר לכל כתובת IP (hi:), כי מזהה המכשיר נבחר בצד הלקוח: 25 passes × 2000 היו 50,000 ביום מכתובת אחת
 const USER_KEY_RE = /^(AIza[\w-]{30,60}|AQ\.[\w.-]{20,200})$/;
 const DAY_MSG = 'הגעת למכסה היומית של השירותים החכמים בסימן (הסיכום, התרגום והקריאה החכמה). הכלים שבמכשיר ממשיכים לעבוד כרגיל. אפשר להמשיך מחר, או להוסיף בהגדרות מפתח Gemini אישי בחינם ולהמשיך בלי הגבלה.';
 const ALL_MSG = 'השירות החכם של סימן הגיע היום למכסה הכוללת שלו. אפשר לנסות שוב מחר, או להוסיף בהגדרות מפתח Gemini אישי בחינם ולהמשיך מיד.';
@@ -398,8 +399,9 @@ async function guard(req, env, weight = 1) {
   const own = String(req.headers.get('x-user-key') || '').trim();
   if (USER_KEY_RE.test(own)) return { ok: true, env: { ...env, GEMINI_KEY: own }, own: true };
   if (!weight) {                                                     // a helper step: its own large share, not the daily one
-    const c = await countUsage(env, ['h:' + dev], 1), lh = limitOf(env, 'helper');
-    if (c && lh && c.n[0] > lh) { c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
+    // 6.10.11: נספר גם לכל כתובת IP (hi:), לא רק לכל מכשיר
+    const c = await countUsage(env, ['h:' + dev, 'hi:' + clientIp(req)], 1), lh = limitOf(env, 'helper'), lhi = limitOf(env, 'helperIp');
+    if (c && ((lh && c.n[0] > lh) || (lhi && c.n[1] > lhi))) { c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
     return { ok: true, env };
   }
   const keys = ['d:' + dev, 'i:' + clientIp(req), 'all'];

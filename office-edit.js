@@ -1181,14 +1181,16 @@ function docModelXml(M,ctx){
         const tc=t.tcs[k]||{gf:0};if(tc.gf&2)continue; // merged into the cell before it
         let k2=k+1;while(k2<r.cells.length&&t.tcs[k2]&&(t.tcs[k2].gf&2))k2++;
         const a0=cs[k],a1=cs[Math.min(k2,cs.length-1)];
-        const span=Math.max(1,grid.indexOf(a1)-grid.indexOf(a0));
+        // 6.10.11: שורה עם יותר תאים מהקצוות שנקראו: בלי קצה ידוע, ולא w:w="NaN" (ש-Word מסרב לפתוח)
+        const tw=isFinite(a1-a0)?Math.max(0,a1-a0):0;
+        const span=a0==null||a1==null?1:Math.max(1,grid.indexOf(a1)-grid.indexOf(a0));
         const vm=t.vm[k]!=null?t.vm[k]:(tc.gf&0x40)?3:(tc.gf&0x20)?1:0;
         const va=t.va[k]!=null?t.va[k]:(tc.gf>>7)&3;
         const bs={top:tc.top,left:tc.left,bottom:tc.bottom,right:tc.right};
         for(const [f,l,which,b] of t.setBrc)if(k>=f&&k<l){if(which&1)bs.top=b;if(which&2)bs.left=b;if(which&4)bs.bottom=b;if(which&8)bs.right=b;}
         const bx=['top','left','bottom','right'].map(s=>bs[s]?bXml(s,bs[s]):'').join('');
         const fill=t.shd[k];
-        x+=`<w:tc><w:tcPr><w:tcW w:w="${Math.max(0,a1-a0)}" w:type="dxa"/>${span>1?`<w:gridSpan w:val="${span}"/>`:''}${vm===3?'<w:vMerge w:val="restart"/>':vm===1?'<w:vMerge/>':''}${bx?`<w:tcBorders>${bx}</w:tcBorders>`:''}${fill?`<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`:''}${va?`<w:vAlign w:val="${va===1?'center':'bottom'}"/>`:''}</w:tcPr>`;
+        x+=`<w:tc><w:tcPr><w:tcW w:w="${tw}" w:type="${tw?'dxa':'auto'}"/>${span>1?`<w:gridSpan w:val="${span}"/>`:''}${vm===3?'<w:vMerge w:val="restart"/>':vm===1?'<w:vMerge/>':''}${bx?`<w:tcBorders>${bx}</w:tcBorders>`:''}${fill?`<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`:''}${va?`<w:vAlign w:val="${va===1?'center':'bottom'}"/>`:''}</w:tcPr>`;
         const ps=r.cells.slice(k,k2).flat();
         x+=ps.length?ps.map(para).join(''):'<w:p/>';
         x+='</w:tc>';

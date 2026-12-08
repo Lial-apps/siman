@@ -2035,7 +2035,8 @@ const CK = {
         }
         const d = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise;
         const n = Math.min(this.room(part), d.numPages);
-        for (let i = 1; i <= n; i++) {
+        /* 6.10.11: המסמך נסגר גם כשעמוד נכשל באמצע (לפני כן הוא נשאר בזיכרון) */
+        try { for (let i = 1; i <= n; i++) {
           this.wait(`מכין את "${f.name}": עמוד ${i} מתוך ${n}…`);
           const pg = await d.getPage(i);
           let text = '';
@@ -2047,8 +2048,7 @@ const CK = {
           const it = await pageToJpeg(pg); it.label = `${f.name.replace(/\.[a-z0-9]+$/i, '')}${n > 1 ? ' · ' + i : ''}`;
           if (text.replace(/\s/g, '').length > 30) it.text = text.trim(); else if (word) it.read = true;
           list.push(it);
-        }
-        d.destroy();
+        } } finally { d.destroy(); }
       } catch (e) { console.warn(e); bad.push(f.name); }
     }
     this.draw(); if (bad.length) this.note('לא הצלחתי לפתוח: ' + bad.join(', '));
@@ -2069,7 +2069,10 @@ const CK = {
     // the scanner draws its frame inside its own dialog: here it is drawn in ours
     const keep = SC.body, keepF = SC.foot, keepShow = SC.showTray;
     SC.body = () => this.body(); SC.foot = () => this.foot();
-    SC.showTray = () => { SC.body = keep; SC.foot = keepF; SC.showTray = keepShow; back(); };
+    /* 6.10.11: גם כשסוגרים את החלון באמצע המסגרת, הסורק מקבל בחזרה את החלון שלו (לפני כן הוא המשיך לצייר בחלון הבדיקה הסגור) */
+    const restore = () => { SC.body = keep; SC.foot = keepF; SC.showTray = keepShow; this.unframe = null; };
+    this.unframe = () => { restore(); SC.tray = []; };
+    SC.showTray = () => { restore(); back(); };
     SC.frame(0);
   },
   // reads every page that has no text yet; returns false when stopped
@@ -2117,7 +2120,8 @@ const CK = {
     const pdf = await PDFLib.PDFDocument.create();
     for (const p of pages) {
       const img = await pdf.embedJpg(Uint8Array.from(atob(p.b64), c => c.charCodeAt(0)));
-      const W = 595.28, H = Math.min(1400, W * p.h / p.w);
+      /* 6.10.11: תמונה גבוהה מאוד נחתכת בגובה 1400 ומקטינים גם את הרוחב באותו יחס, כדי שלא תימעך */
+      let W = 595.28, H = W * p.h / p.w; if (H > 1400) { H = 1400; W = 1400 * p.w / p.h; }
       const pg = pdf.addPage([W, H]); pg.drawImage(img, { x: 0, y: 0, width: W, height: H });
     }
     return pdf.save();
@@ -2159,6 +2163,7 @@ const CK = {
 };
 ckDlg.querySelector('[data-a=close]').onclick = () => CK.close();
 ckDlg.addEventListener('cancel', e => { if (CK.busy || CK.work.length || CK.task.length) { e.preventDefault(); CK.close(); } });
+ckDlg.addEventListener('close', () => { if (CK.unframe) CK.unframe(); });   /* 6.10.11 */
 ckCam.onchange = e => { const f = [...e.target.files]; e.target.value = ''; CK.addImages(f, true); };
 ckImg.onchange = e => { const f = [...e.target.files]; e.target.value = ''; CK.addImages(f); };
 ckFile.onchange = e => { const f = [...e.target.files]; e.target.value = ''; CK.addFiles(f); };

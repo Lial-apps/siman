@@ -140,7 +140,8 @@ function listen(btn, onText, onFinal) {
     onText((finalText + interim).trim());
   };
   rec.onerror = e => { if (e.error === 'not-allowed' || e.error === 'service-not-allowed') toast('צריך לאשר לסימן גישה למיקרופון (בסמל המנעול שליד הכתובת)'); else if (e.error === 'no-speech') toast('לא שמעתי כלום. נסו שוב'); else if (e.error === 'network') toast('ההכתבה צריכה חיבור לאינטרנט'); };
-  rec.onend = () => { btn.classList.remove('rec'); btn.setAttribute('aria-pressed', 'false'); VOICE.rec = null; VOICE.btn = null; if (finalText.trim()) onFinal(finalText.trim()); };
+  // 6.10.11: הסיום של הקלטה קודמת (שנעצרה כי לחצו על מיקרופון אחר) לא מוחק את ההקלטה החדשה שכבר רצה
+  rec.onend = () => { btn.classList.remove('rec'); btn.setAttribute('aria-pressed', 'false'); if (VOICE.rec === rec) { VOICE.rec = null; VOICE.btn = null; } if (finalText.trim()) onFinal(finalText.trim()); };
   try { rec.start(); } catch (_) { return; }
   VOICE.rec = rec; VOICE.btn = btn; btn.classList.add('rec'); btn.setAttribute('aria-pressed', 'true');
 }
@@ -308,7 +309,8 @@ for (const ev of ['keydown', 'keyup', 'keypress', 'paste', 'copy', 'cut']) addEv
     return;
   }
   e.stopImmediatePropagation();
-  if (ev !== 'keydown' || e.isComposing) return;
+  // 6.10.11: רק לתיבת הטקסט; מקש Enter על כפתור המיקרופון (אחרי Tab) נפל קודם על value.trim() של כפתור, והמיקרופון לא נפתח
+  if (ev !== 'keydown' || e.isComposing || e.target.tagName !== 'INPUT') return;
   const n = UI.items.length;
   if (e.key === 'ArrowDown') { e.preventDefault(); if (UI.drop && UI.drop.hidden) showDrop(UI.root, UI.k, e.target); UI.at = (UI.at + 1) % Math.max(1, n); mark(); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); UI.at = (UI.at - 1 + n) % Math.max(1, n); mark(); }

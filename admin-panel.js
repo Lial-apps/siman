@@ -7,7 +7,6 @@
 (function () {
   const API = 'https://siman-register.siman-app.workers.dev/admin';
   const KEY_STORE = 'siman.adminKey';
-  const REFRESH_MS = 60000;
 
   const el = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -144,8 +143,9 @@
     panel.style.display = '';
     document.documentElement.style.overflow = 'hidden';
     if (getKey()) { if (data) render(); load(); } else showLogin('');
+    // 6.10.11: אין יותר רענון אוטומטי כל דקה — כל רענון קורא את כל העמודים (רשימה + כ-300 קריאות KV לעמוד).
+    // מרעננים בפתיחת הלוח ובכפתור "רענון" בלבד.
     clearInterval(timer);
-    timer = setInterval(() => { if (!document.hidden && getKey()) load(true); }, REFRESH_MS);
   }
   function close() {
     if (panel) panel.style.display = 'none';
@@ -209,7 +209,7 @@
           <button type="button" id="admRetry">לנסות שוב</button> <button type="button" class="a-gh" id="admNewKey" style="color:var(--a-tx)">להזין מפתח אחר</button></div>`;
         el('admRetry').onclick = () => load();
         el('admNewKey').onclick = () => { setKey(''); showLogin(''); };
-      } else el('admUpd').textContent = 'החיבור נכשל · מנסה שוב';
+      } else el('admUpd').textContent = 'החיבור נכשל · לחצו "רענון"';   // 6.10.11: אין ניסיון חוזר אוטומטי
     } finally { loading = false; }
   }
 
@@ -376,7 +376,8 @@
 
   function csv() {
     const H = ['mail', 'name', 'platform', 'lang', 'first', 'last', 'days', 'total', 'ver', 'news'];
-    const e = (v) => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    // 6.10.11: הגנה מהזרקת נוסחאות ב-Excel — ערך שמתחיל ב-= + - @, טאב או CR מקבל גרש לפניו
+    const e = (v) => { let s = String(v ?? ''); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
     const text = '\uFEFF' + [H.join(','), ...list().map((u) => H.map((h) => e(h === 'news' ? (u.news ? 'yes' : 'no') : u[h])).join(','))].join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));

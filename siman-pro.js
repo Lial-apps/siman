@@ -169,7 +169,8 @@ function stampDialog() {
   };
   dlg.querySelectorAll('input[data-k]').forEach(i => { i.value = o[i.dataset.k] || ''; i.oninput = () => { o[i.dataset.k] = i.value.trim(); redraw(); }; });
   dlg.querySelectorAll('.pro-st-seg button').forEach(b => b.onclick = () => { o[b.closest('.pro-st-seg').dataset.g] = b.dataset.v; redraw(); });
-  dlg.addEventListener('close', () => { removeEventListener('resize', refit); dlg.remove(); });
+  /* 6.10.11: refit שייך לקיוסק בלבד; כאן הוא זרק ReferenceError והחלון לא הוסר */
+  dlg.addEventListener('close', () => dlg.remove());
   dlg.querySelector('[data-a=no]').onclick = () => dlg.close();
   dlg.querySelector('[data-a=go]').onclick = () => {
     if (!o.name && !o.num) { dlg.querySelector('input[data-k=name]').focus(); return; }
@@ -233,7 +234,7 @@ function kiosk(P, cx, cy) {
   dlg.querySelector('[data-a=clr]').onclick = () => { g.clearRect(0, 0, cv.width, cv.height); size(); };
   dlg.querySelector('[data-a=no]').onclick = () => dlg.close();
   dlg.addEventListener('cancel', e => e.preventDefault());   // the client cannot close it by mistake with Esc
-  dlg.addEventListener('close', () => dlg.remove());
+  dlg.addEventListener('close', () => { removeEventListener('resize', refit); dlg.remove(); });   /* 6.10.11: המאזין לשינוי גודל יורד עם סגירת החלון */
   go.onclick = () => {
     // the signature, trimmed to its ink, with the name and the date and time under it
     const d = g.getImageData(0, 0, cv.width, cv.height).data; let x0 = cv.width, y0 = cv.height, x1 = 0, y1 = 0;

@@ -120,7 +120,10 @@ function writeOrder(files, order) {
   const byTarget = new Map();
   for (const r of relEls) if (at(r, 'Type') === RT.slide) byTarget.set(resolve(P, at(r, 'Target')), r);
   // drop relationships of slides that are gone, add for new ones
-  for (const [t, r] of byTarget) if (!order.includes(t)) { r.remove(); byTarget.delete(t); }
+  const gone = new Set();   // 6.10.11: מזהי הקשרים של שקפים שנמחקו, כדי לנקות גם את ההצגות המותאמות אישית
+  for (const [t, r] of byTarget) if (!order.includes(t)) { gone.add(at(r, 'Id')); r.remove(); byTarget.delete(t); }
+  // 6.10.11: שקף שנמחק יוצא גם מכל הצגה מותאמת אישית (p:custShow); קשר שנשאר בלי יעד גורם ל-PowerPoint לבקש לתקן את הקובץ
+  if (gone.size) for (const cs of [...d.getElementsByTagNameNS(NS.p, 'custShow')]) for (const s of [...cs.getElementsByTagNameNS(NS.p, 'sld')]) if (gone.has(s.getAttributeNS(NS.r, 'id') || at(s, 'r:id'))) s.remove();
   const ids = new Set(relEls.map(r => at(r, 'Id')));
   for (const t of order) if (!byTarget.has(t)) {
     let n = 1; while (ids.has('rId' + n)) n++; ids.add('rId' + n);
@@ -476,7 +479,7 @@ function renderText(X, ctx, sp, txBody, host, o) {
         if (n.localName === 'fld' && /slidenum/.test(at(n, 'type') || '')) t = String((o.index ?? 0) + 1);
         const s = document.createElement('span'); s.textContent = t; Object.assign(s.style, runCss(rPr, ctx, scale, title));
         if (rPr && rPr.hasAttribute('sz')) s.dataset.sz = at(rPr, 'sz');
-        if (n.localName === 'fld') { s.dataset.fld = at(n, 'type') || ''; s.contentEditable = 'false'; }
+        if (n.localName === 'fld') { s.dataset.fld = at(n, 'type') || ''; s.dataset.fid = at(n, 'id') || ''; s.contentEditable = 'false'; }
         if (o.rmap) o.rmap.set(s, rPr ? rPr.cloneNode(true) : null);
         d.append(s); if (t) any = true;
       } else if (n.localName === 'br') d.append(document.createElement('br'));
@@ -725,17 +728,24 @@ function writeTx(X, tx, txBody) {
       for (const c of n.childNodes) {
         if (c.nodeType === 3) { if (c.textContent) segs.push({ t: c.textContent.replace(/\u200B/g, ''), f: fmtOf(X, c, div) }); }
         else if (c.nodeName === 'BR') { if (c !== div.lastChild) segs.push({ br: true, f: fmtOf(X, c, div) }); }   // a last <br> only keeps an empty line open
+        // 6.10.11: שדה (מספר שקף, תאריך) נשאר שדה; קודם עריכה של התיבה הפכה אותו לטקסט קבוע ("3" בכל שקף שהועתק ממנו)
+        else if (c.nodeType === 1 && c.dataset && c.dataset.fld !== undefined) segs.push({ t: c.textContent.replace(/​/g, ''), fld: c.dataset.fld, fid: c.dataset.fid, f: fmtOf(X, c, div) });
         else if (c.nodeType === 1) walk(c);
       }
     };
     walk(div);
     while (segs.length && segs[segs.length - 1].br) segs.pop();
     const merged = [];
-    for (const s of segs) { const l = merged[merged.length - 1]; if (l && !l.br && !s.br && sigOf(l.f) === sigOf(s.f) && l.f.src === s.f.src) l.t += s.t; else if (s.br || s.t) merged.push({ ...s }); }
+    for (const s of segs) { const l = merged[merged.length - 1]; if (l && !l.br && !s.br && !l.fld && s.fld === undefined && sigOf(l.f) === sigOf(s.f) && l.f.src === s.f.src) l.t += s.t; else if (s.br || s.t || s.fld !== undefined) merged.push({ ...s }); }
     let lastRPr = null;
     for (const s of merged) {
       const rPr = buildRPr(doc, s.f, s.f.src || firstR, s.t); lastRPr = rPr;
       if (s.br) { const b = aNew(doc, 'br'); b.append(rPr); p.append(b); continue; }
+      if (s.fld !== undefined) {   // 6.10.11: השדה נכתב בחזרה כ-a:fld עם המזהה והסוג שלו
+        const fl = aNew(doc, 'fld', { id: s.fid || '{' + (crypto.randomUUID ? crypto.randomUUID() : '00000000-0000-4000-8000-' + String(Date.now()).slice(-12).padStart(12, '0')).toUpperCase() + '}' });
+        if (s.fld) fl.setAttribute('type', s.fld);
+        fl.append(rPr); const t = aNew(doc, 't'); t.textContent = xmlSafe(s.t); fl.append(t); p.append(fl); continue;
+      }
       const r = aNew(doc, 'r'); r.append(rPr); const t = aNew(doc, 't'); t.textContent = xmlSafe(s.t); r.append(t); p.append(r);
     }
     const end = src && kid(src, 'endParaRPr') ? kid(src, 'endParaRPr').cloneNode(true) : null;
@@ -858,17 +868,101 @@ function addSlide(X, after, layoutPath) {
   const rels = `${XML_HEAD}<Relationships xmlns="${NS.pr}"><Relationship Id="rId1" Type="${RT.layout}" Target="${relTarget(p0, layoutPath)}"/></Relationships>`;
   return insertSlide(X, after + 1, newSlideXml(X, layoutPath), rels);
 }
+// 6.10.11: שם פנוי לחלק חדש באותה תיקייה (chart3.xml → chart7.xml, Worksheet.xlsx → Worksheet1.xlsx)
+function freePart(files, p) {
+  const m = /^(.*?)(\d*)(\.[^./]+)$/.exec(p); if (!m) return p + '1';
+  let n = 1; while (files.has(m[1] + n + m[3])) n++; return m[1] + n + m[3];
+}
+// 6.10.11: סוג התוכן (Override) של חלק, אם יש לו
+function ctOf(files, part) {
+  const d = parseXml(files.get('[Content_Types].xml'));
+  const e = [...d.getElementsByTagNameNS(NS.ct, 'Override')].find(o => (at(o, 'PartName') || '').toLowerCase() === '/' + part.toLowerCase());
+  return e ? at(e, 'ContentType') : null;
+}
+// 6.10.11: העתקה של חלק (תרשים, SmartArt) עם הקשרים שלו ועם סוג התוכן שלו, לשם חדש. החלקים שתלויים בו בתוך
+// ppt/charts, ppt/embeddings, ppt/drawings ו-ppt/diagrams מועתקים גם הם (חוברת העבודה של התרשים, הסגנון והצבעים שלו),
+// ותמונות נשארות משותפות. כך העותק לא כותב על התרשים של השקף המקורי
+function clonePart(files, src, depth = 0) {
+  const dst = freePart(files, src);
+  files.set(dst, typeof files.get(src) === 'string' ? files.get(src) : files.get(src).slice());
+  const ct = ctOf(files, src); if (ct) ctEnsure(files, 'Override', '/' + dst, ct);
+  const R = rels(files, src);
+  if (R.size) {
+    let r = `${XML_HEAD}<Relationships xmlns="${NS.pr}">`;
+    for (const [id, x] of R) {
+      let t = x.target;
+      if (!x.external && depth < 3 && files.has(t) && /^ppt\/(charts|embeddings|drawings|diagrams)\//.test(t)) t = clonePart(files, t, depth + 1);
+      r += `<Relationship Id="${xe(id)}" Type="${xe(x.type)}" Target="${xe(x.external ? x.raw : relTarget(dst, t))}"${x.external ? ' TargetMode="External"' : ''}/>`;
+    }
+    files.set(relsPathOf(dst), r + '</Relationships>');
+  }
+  return dst;
+}
+const RT_COMMENTS = /\/(comments|comment)$/;   // 6.10.11: הערות סקירה נשארות על השקף המקורי בלבד (חלק אחד לא יכול להיות של שני שקפים)
 function duplicateSlide(X, i) {
   const src = X.order[i], p0 = newSlidePath(X.files);
   const R = rels(X.files, src);
-  let r = `${XML_HEAD}<Relationships xmlns="${NS.pr}">`;
-  for (const [id, x] of R) { if (x.type === RT.notes) continue; r += `<Relationship Id="${id}" Type="${x.type}" Target="${x.external ? xe(x.raw) : relTarget(p0, x.target)}"${x.external ? ' TargetMode="External"' : ''}/>`; }
+  let r = `${XML_HEAD}<Relationships xmlns="${NS.pr}">`, notesFrom = null, notesId = null, xml = X.files.get(src);
+  const dropped = new Set();
+  for (const [id, x] of R) {
+    if (x.type === RT.notes) { if (!x.external && X.files.has(x.target)) { notesFrom = x.target; notesId = id; } continue; }
+    if (RT_COMMENTS.test(x.type)) { dropped.add(id); continue; }
+    let t = x.target;
+    // 6.10.11: תרשים ו-SmartArt מקבלים עותק משלהם (קודם שני השקפים הצביעו על אותו chartN.xml, ושינוי באחד שינה את שניהם)
+    if (!x.external && X.files.has(t) && /^ppt\/(charts|diagrams)\//.test(t)) t = clonePart(X.files, t);
+    r += `<Relationship Id="${xe(id)}" Type="${xe(x.type)}" Target="${xe(x.external ? x.raw : relTarget(p0, t))}"${x.external ? ' TargetMode="External"' : ''}/>`;
+  }
+  // 6.10.11: גם הערות הדובר מועתקות: דף הערות חדש שמצביע על השקף החדש ועל תבנית ההערות
+  if (notesFrom) {
+    const np = freePart(X.files, notesFrom);
+    const ct = ctOf(X.files, notesFrom) || 'application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml';
+    let nr = `${XML_HEAD}<Relationships xmlns="${NS.pr}">`;
+    for (const [id, x] of rels(X.files, notesFrom)) {
+      const t = x.type === RT.slide ? p0 : x.target;
+      nr += `<Relationship Id="${xe(id)}" Type="${xe(x.type)}" Target="${xe(x.external ? x.raw : relTarget(np, t))}"${x.external ? ' TargetMode="External"' : ''}/>`;
+    }
+    X.files.set(np, X.files.get(notesFrom)); X.files.set(relsPathOf(np), nr + '</Relationships>');
+    ctEnsure(X.files, 'Override', '/' + np, ct);
+    r += `<Relationship Id="${xe(notesId)}" Type="${RT.notes}" Target="${xe(relTarget(p0, np))}"/>`;
+  }
   r += '</Relationships>';
-  return insertSlide(X, i + 1, X.files.get(src), r);
+  // 6.10.11: הפניה להערות הסקירה (p188:commentRel) יוצאת מהעותק יחד עם הקשר, כדי שלא יישאר r:id בלי קשר
+  if (dropped.size) {
+    const d = parseXml(xml);
+    for (const e of [...d.getElementsByTagName('*')]) if (dropped.has(e.getAttributeNS(NS.r, 'id'))) {
+      let up = e.parentNode; e.remove();
+      while (up && up.nodeType === 1 && /^(ext|extLst)$/.test(up.localName) && !kids(up).length) { const n = up.parentNode; up.remove(); up = n; }
+    }
+    xml = ser(d);
+  }
+  return insertSlide(X, i + 1, xml, r);
 }
 function deleteSlide(X, i) {
   const p = X.order[i]; X.order.splice(i, 1); writeOrder(X.files, X.order);
+  // 6.10.11: דף ההערות של השקף נמחק איתו (קודם נשאר בקובץ דף הערות יתום שמצביע על שקף שאיננו)
+  for (const x of rels(X.files, p).values()) if (x.type === RT.notes && !x.external && X.files.has(x.target)) {
+    const shared = X.order.some(o => [...rels(X.files, o).values()].some(y => y.type === RT.notes && y.target === x.target));
+    if (!shared) { X.files.delete(x.target); X.files.delete(relsPathOf(x.target)); ctDrop(X.files, x.target); }
+  }
   X.files.delete(p); X.files.delete(relsPathOf(p)); ctDrop(X.files, p);
+  dropLinksTo(X.files, p);
+}
+// 6.10.11: קישורים משקפים אחרים לשקף שנמחק יוצאים מהם: הקשר נמחק, ו-hlinkClick/hlinkMouseOver שהשתמשו בו מוסרים.
+// אחרת שקף חדש שמקבל את אותו שם (slideN.xml) היה הופך ליעד של הקישור בלי שאיש ביקש
+function dropLinksTo(files, gone) {
+  for (const rp of [...files.keys()]) {
+    if (!/_rels\/[^/]+\.rels$/i.test(rp) || rp === 'ppt/_rels/presentation.xml.rels') continue;
+    const part = rp.replace(/_rels\/([^/]+)\.rels$/i, '$1');
+    if (!files.has(part) || !/\.xml$/i.test(part)) continue;
+    const s = files.get(rp); if (s.indexOf('/relationships/slide"') < 0) continue;
+    const rd = parseXml(s), dead = new Set();
+    for (const r of [...rd.getElementsByTagNameNS(NS.pr, 'Relationship')]) if (at(r, 'Type') === RT.slide && at(r, 'TargetMode') !== 'External' && resolve(part, at(r, 'Target')) === gone) { dead.add(at(r, 'Id')); r.remove(); }
+    if (!dead.size) continue;
+    files.set(rp, ser(rd));
+    const d = parseXml(files.get(part));
+    for (const tag of ['hlinkClick', 'hlinkMouseOver', 'hlinkHover']) for (const h of [...d.getElementsByTagNameNS(NS.a, tag)]) if (dead.has(h.getAttributeNS(NS.r, 'id') || at(h, 'r:id'))) h.remove();
+    files.set(part, ser(d));
+  }
 }
 function addMedia(X, slidePath, bytes, ext, mime) {
   let n = 1; while (X.files.has(`ppt/media/image${n}.${ext}`)) n++;

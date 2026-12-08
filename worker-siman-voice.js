@@ -59,7 +59,8 @@ const PASS_TTL = 6 * 3600;                                                     /
 // share and a request that failed gives its unit back, so a printed page costs 1 and a handwritten page about 6.
 // 6.9.10: helper steps (page edges, turning, the second look) have their own, much larger share per device
 // (helper), so a person never meets it but one pass can no longer call them without end.
-const LIMITS = { device: 200, ip: 500, all: 0, pass: 25, helper: 2000 };       // per day (UTC); pass = new passes per address
+const LIMITS = { device: 200, ip: 500, all: 0, pass: 25, helper: 2000, helperIp: 3000 };   // per day (UTC); pass = new passes per address
+// 6.10.11: helperIp — תקרה יומית לצעדי עזר לכל כתובת IP (hi:), כי מזהה המכשיר נבחר בצד הלקוח: 25 passes × 2000 היו 50,000 ביום מכתובת אחת
 const USER_KEY_RE = /^(AIza[\w-]{30,60}|AQ\.[\w.-]{20,200})$/;
 const DAY_MSG = 'הגעת למכסה היומית של השירותים החכמים בסימן (הסיכום, התרגום והקריאה החכמה). הכלים שבמכשיר ממשיכים לעבוד כרגיל. אפשר להמשיך מחר, או להוסיף בהגדרות מפתח Gemini אישי בחינם ולהמשיך בלי הגבלה.';
 const ALL_MSG = 'השירות החכם של סימן הגיע היום למכסה הכוללת שלו. אפשר לנסות שוב מחר, או להוסיף בהגדרות מפתח Gemini אישי בחינם ולהמשיך מיד.';
@@ -124,8 +125,9 @@ async function guard(req, env, weight = 1) {
   const own = String(req.headers.get('x-user-key') || '').trim();
   if (USER_KEY_RE.test(own)) return { ok: true, env: { ...env, GEMINI_KEY: own }, own: true };
   if (!weight) {                                                     // a helper step: its own large share, not the daily one
-    const c = await countUsage(env, ['h:' + dev], 1), lh = limitOf(env, 'helper');
-    if (c && lh && c.n[0] > lh) { c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
+    // 6.10.11: נספר גם לכל כתובת IP (hi:), לא רק לכל מכשיר
+    const c = await countUsage(env, ['h:' + dev, 'hi:' + clientIp(req)], 1), lh = limitOf(env, 'helper'), lhi = limitOf(env, 'helperIp');
+    if (c && ((lh && c.n[0] > lh) || (lhi && c.n[1] > lhi))) { c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
     return { ok: true, env };
   }
   const keys = ['d:' + dev, 'i:' + clientIp(req), 'all'];
@@ -173,12 +175,15 @@ export default {
 
     let body;
     try { body = await req.json(); } catch (_) { return fail('bad JSON', 400, origin); }
+    if (!body || typeof body !== 'object') return fail('bad JSON', 400, origin);   // 6.10.11: גוף "null" הפיל את ה-Worker (body.segments)
     const jobs = { analyze, ask, translate, minutes };
     if (!jobs[op]) return fail('unknown op', 400, origin);
     // 6.4: a pass, and a fair daily share (or the person's own key). A long transcript translated in parts costs one unit a part.
     const gd = await guard(req, env, op === 'translate' ? Math.max(1, Math.ceil((Array.isArray(body.segments) ? body.segments.length : 0) / 120)) : 1);
     if (!gd.ok) return json(gd.body, gd.status, origin);
-    env = gd.env;
+    // 6.10.11: bill.ok נדלק אחרי כל תשובה תקינה מ-Gemini (ראו gen) — אז Gemini כבר חייב, והיחידה לא מוחזרת
+    const bill = { ok: false };
+    env = { ...gd.env, bill };
 
     // Cloudflare מנתק בקשה ששותקת 100 שניות. סיכום ארוך יכול לקחת יותר — אז עונים מיד, שולחים רווחים
     // כדי להחזיק את הקו פתוח, ובסוף כותבים את ה-JSON (רווחים לפני JSON מותרים).
@@ -191,7 +196,8 @@ export default {
       try { out = await jobs[op](body, env); }
       catch (e) { out = { error: { message: String(e && e.message || e), status: e && e.status || 502 } }; }
       // 6.10.7: בקשה שנכשלה לא נספרת (כמו ב-siman-ai) — חוץ מחריגת זמן, שבה Gemini כבר עבד
-      if (out && out.error && !/took too long/.test(out.error.message) && gd.refund) await gd.refund();
+      // 6.10.11: וגם לא כש-Gemini כבר ענה בהצלחה (למשל "no minutes came back" או JSON שבור אחרי תשובה תקינה)
+      if (out && out.error && !bill.ok && !/took too long/.test(out.error.message) && gd.refund) await gd.refund();
       clearInterval(ping);
       try { await w.write(enc.encode(JSON.stringify(out))); await w.close(); } catch (_) {}
     })());
@@ -232,6 +238,7 @@ async function gen(model, body, env, timeout = 280000) {
       body: JSON.stringify(body), signal: ctl.signal,
     });
     const d = await r.json().catch(() => ({}));
+    if (r.ok && env.bill) env.bill.ok = true;   // 6.10.11: Gemini עבד וחייב — הבקשה כבר לא מקבלת את היחידה בחזרה
     return { ok: r.ok, status: r.status, d };
   } catch (e) {
     return { ok: false, status: 504, d: { error: { message: ctl.signal.aborted ? 'took too long' : 'Gemini not reachable' } } };
