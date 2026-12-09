@@ -50,13 +50,25 @@ function cleanValues(v, allowed, maxTotal = MAX_IMG * 6) {
 // 6.10.11: מונה המסמכים היומי לכל חיבור — אטומי, בטבלה ai_usage של אותו מסד D1 ש-siman-ai משתמש בו (מפתח sh:<hash>).
 // מחזיר את המספר אחרי ההוספה, או null כשאין DB או שה-DB לא עונה (ואז נשארים עם ה-KV, כמו קודם).
 let usageReady = null;
+const usageTable = env => usageReady || (usageReady = env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_usage (day TEXT NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, k))').run()
+  .catch(e => { usageReady = null; throw e; }));   // 6.10.13: משותף ל-countShare ול-countLink
+// 6.10.13: מונה החתימות של קישור לקבוצה — אטומי, במפתח gn:<id>. day = יום התפוגה של המסמך (בעתיד), כי
+// siman-ai מוחק שורות עם day של לפני 3 ימים: כך המונה חי כל עוד הקישור חי (ועוד 3 ימים), ונמחק לבד אחר כך.
+// w = כמה להוסיף. מחזיר את המספר אחרי ההוספה, או null בלי DB / כשה-DB לא עונה.
+async function countLink(env, id, day, w = 1) {
+  if (!env.DB) return null;
+  try {
+    await usageTable(env);
+    const out = await env.DB.batch([env.DB.prepare('INSERT INTO ai_usage (day, k, n) VALUES (?, ?, ?) ON CONFLICT (day, k) DO UPDATE SET n = n + excluded.n RETURNING n').bind(day, 'gn:' + id, w)]);
+    const n = out[0] && out[0].results && out[0].results[0] && out[0].results[0].n;
+    return Number.isFinite(n) ? n : null;
+  } catch (_) { return null; }
+}
 // 6.10.12: pre — קידומת המונה: 'sh:' מסמכים שנשלחו, 'gs:' חתימות בקישור לקבוצה
 async function countShare(env, ip, day, pre = 'sh:') {
   if (!env.DB) return null;
   try {
-    if (!usageReady) usageReady = env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_usage (day TEXT NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, k))').run()
-      .catch(e => { usageReady = null; throw e; });
-    await usageReady;
+    await usageTable(env);
     const st = env.DB.prepare('INSERT INTO ai_usage (day, k, n) VALUES (?, ?, 1) ON CONFLICT (day, k) DO UPDATE SET n = n + 1 RETURNING n');
     const out = await env.DB.batch([st.bind(day, pre + await sha(ip))]);
     const n = out[0] && out[0].results && out[0].results[0] && out[0].results[0].n;
@@ -105,6 +117,9 @@ export default {
       // ---------------- a new document (from the app only)
       if (!id && req.method === 'POST') {
         if (!ALLOWED.includes(origin)) return fail('forbidden', 403);
+        // 6.10.13: ה-Origin אפשר לזייף מסקריפט, ואין כאן קוד מכשיר (ל-siman-share אין גישה ל-USERS של siman-register).
+        // מספיק: יצירה לא חושפת שום מסמך קיים (מזהה ומפתחות חדשים ואקראיים, הבעלים מקבל אותם רק בתשובה), והנזק
+        // היחיד הוא אחסון — עד 200 מסמכים ביום לכתובת (מונה אטומי), כל אחד עד 15MB (+15MB מקור), ונמחקים אחרי 30 יום.
         const day = new Date().toISOString().slice(0, 10), rk = `rl:${await sha(ip)}:${day}`;
         // 6.10.11: מונה אטומי ב-D1 (env.DB) לפני שנשמר משהו — קריאה ואז כתיבה ב-KV נתנה ל-1000 בקשות מקבילות לקרוא כולן 0.
         // בלי DB (או כשה-DB לא עונה): ה-KV כמו קודם.
@@ -274,9 +289,13 @@ export default {
         if (gUsed >= MAX_GROUP_IP) return fail('יותר מדי חתימות נשלחו היום מהחיבור הזה. אפשר לנסות שוב מחר.', 429);
         if (gN == null) await env.DOCS.put(gk, String(gUsed + 1), { expirationTtl: 2 * 24 * 3600 });
         // 6.9.10: list() gives at most 1000 keys at a time, so the cap of 2000 was never reached: counted page by page
-        let count = 0, cur;
-        do { const r = await env.DOCS.list({ prefix: `r:${id}:`, limit: 1000, cursor: cur }); count += r.keys.length; cur = r.list_complete ? null : r.cursor; } while (cur && count < MAX_GROUP);
-        if (count >= MAX_GROUP) return fail('הגעתם למספר החתימות המרבי בקישור הזה', 429);
+        const listCount = async () => { let c = 0, cur; do { const r = await env.DOCS.list({ prefix: `r:${id}:`, limit: 1000, cursor: cur }); c += r.keys.length; cur = r.list_complete ? null : r.cursor; } while (cur && c < MAX_GROUP); return c; };
+        // 6.10.13: מונה אטומי ב-D1 לכל קישור (במקום list() בכל חתימה, שלא היה אטומי). בפעם הראשונה (n=1) — גם קישור
+        // שנוצר לפני 6.10.13 — מוסיפים פעם אחת את מה שכבר שמור. בלי DB: list() כמו קודם.
+        const gnDay = new Date(Date.parse(doc.expires) || Date.now() + TTL * 1000).toISOString().slice(0, 10);
+        let gnN = await countLink(env, id, gnDay);
+        if (gnN === 1) { const had = await listCount(); if (had) { const n2 = await countLink(env, id, gnDay, had); gnN = n2 == null ? 1 + had : n2; } }
+        if ((gnN == null ? await listCount() : gnN - 1) >= MAX_GROUP) return fail('הגעתם למספר החתימות המרבי בקישור הזה', 429);
         const rid = rnd(14), at = new Date().toISOString();
         const label = extra ? `${name} · ${extra}` : name;
         const rec = { rid, name, extra, label, at, values, ...who(req, body.tz) };

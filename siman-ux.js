@@ -44,7 +44,7 @@ const DB={
   // 6.10.7: כל המפתחות (טיוטה לכל קובץ)
   async keys(){try{const d=await this.open();return await new Promise((res,rej)=>{const q=d.transaction('kv').objectStore('kv').getAllKeys();q.onsuccess=()=>res(q.result||[]);q.onerror=()=>rej(q.error);});}catch(_){return [];}}
 };
-const MAX_FILE=20*1024*1024,MAX_TOTAL=80*1024*1024,MAX_N=8;
+const MAX_FILE=20*1024*1024,MAX_TOTAL=80*1024*1024,MAX_N=8,MAX_DRAFTS=4;
 
 /* ------------------------------------------------------------ CSS */
 const css=document.createElement('style');css.textContent=`
@@ -131,6 +131,8 @@ async function saveDraft(){
   await DB.set(dkey(S.name),{name:S.name,bytes:S.bytes,anns,big,time:Date.now()});
 }
 function schedule(){clearTimeout(saveT);saveT=setTimeout(saveDraft,2500);}
+/* 6.10.13: מעבר לשונית שומר מיד את הטיוטה של הקובץ הנוכחי (siman-plus קורא לזה ב-stash) */
+window.SIMAN_DRAFT_FLUSH=()=>{clearTimeout(saveT);return saveDraft();};
 function hookDirty(){
   if(typeof setDirty!=='function')return;const orig=setDirty;
   // 6.10.7: נמחקת רק הטיוטה של הקובץ שנשמר. פתיחת קובץ אחר (S.doc אחר) לא מוחקת כלום
@@ -142,13 +144,21 @@ function hookDirty(){
 }
 async function offerResume(){
   // 6.10.7: מוצעת הטיוטה האחרונה מבין כל הקבצים (וגם המפתח הישן)
-  let d=null,key='';for(const k of await DB.keys()){if(k!==DRAFT&&String(k).indexOf(DRAFT+':'))continue;const x=await DB.get(k);if(x&&x.bytes&&(!d||(x.time||0)>(d.time||0))){d=x;key=k;}}
+  let d=null,key='';const all=[];for(const k of await DB.keys()){if(k!==DRAFT&&String(k).indexOf(DRAFT+':'))continue;const x=await DB.get(k);if(x&&x.bytes){all.push({k,t:x.time||0,n:x.name});if(!d||(x.time||0)>(d.time||0)){d=x;key=k;}}}
+  /* 6.10.13: רק הטיוטה האחרונה מוצעת, והישנות נשארו במכשיר בלי גבול (עד 20MB כל אחת). נשארות 4 האחרונות (וטיוטה של קובץ פתוח) */
+  try{const open=new Set();const tb=window.SIMAN_TABS;if(tb)for(const t of tb.TB.list)if(!t.ed)try{open.add(tb.tabInfo(t).name);}catch(_){}
+    all.sort((a,b)=>b.t-a.t).slice(MAX_DRAFTS).forEach(x=>{if(!open.has(x.n))DB.del(x.k);});}catch(_){}
   if(!d||typeof S==='undefined'||S.doc)return;d.key=key;
   const home=document.querySelector('.v7-home')||$('empty');if(!home)return;
   const Lx=L();const bar=document.createElement('div');bar.className='ux-resume';bar.dir=Lx===T.he||Lx===T.ar?'rtl':'ltr';
   bar.innerHTML=`<div class="t"><b>${esc(Lx.resume)}</b><small>${esc(Lx.resumeSub(d.name,ago(d.time)))}</small></div><button type="button" class="pri" data-go>${esc(Lx.go)}</button><button type="button" data-drop>${esc(Lx.drop)}</button>`;
   bar.querySelector('[data-drop]').onclick=()=>{DB.del(key);bar.remove();};
-  bar.querySelector('[data-go]').onclick=async()=>{bar.remove();await resume(d);};
+  /* 6.10.13: הפס נשאר במסך הבית גם אחרי שהקובץ נפתח ונשמר בדרך אחרת. קוראים את הטיוטה מחדש (אולי כבר נמחקה או השתנתה),
+     וקובץ שכבר פתוח בלשונית: חוזרים אליו במקום לפתוח עותק שני */
+  bar.querySelector('[data-go]').onclick=async()=>{bar.remove();const x=await DB.get(key);if(!x||!x.bytes)return;x.key=key;
+    const tb=window.SIMAN_TABS,t=tb&&tb.TB.list.find(t=>{try{return !t.ed&&tb.tabInfo(t).name===x.name;}catch(_){return false;}});
+    if(t&&window.SIMAN_HOME){SIMAN_HOME.back(t);return;}
+    await resume(x);};
   home.prepend(bar);
 }
 async function resume(d){
@@ -169,7 +179,10 @@ const RECENT='recent';
 // 6.10.9: אפשר לכבות את שמירת הקבצים האחרונים במכשיר (ברירת מחדל: פועל)
 const RECENT_OFF='siman.ux.recentOff';
 const recentOn=()=>{try{return localStorage.getItem(RECENT_OFF)!=='1';}catch(_){return true;}};
-async function remember(file){
+/* 6.10.13: בתור אחד: כמה קבצים שנפתחים יחד קראו את אותה רשימה, וכל אחד דרס את הקודם */
+let remQ=Promise.resolve();
+const remember=file=>(remQ=remQ.then(()=>remember1(file)).catch(()=>{}));
+async function remember1(file){
   if(!recentOn())return;
   if(!file||!file.size||file.size>MAX_FILE)return;
   const list=(await DB.get(RECENT))||[];
@@ -190,6 +203,7 @@ async function renderRecent(){
     box.innerHTML=`<div class="hd"><button type="button" data-keep>${esc(Lk.keep)}</button></div>`;
     box.querySelector('[data-keep]').onclick=()=>{try{localStorage.removeItem(RECENT_OFF);}catch(_){}box.remove();};return;}
   const list=(await DB.get(RECENT))||[];
+  box=home.querySelector('.ux-recent'); /* 6.10.13: שני ציורים בו-זמנית (פתיחה + הרשמה לרשימה) יצרו שתי רשימות */
   if(!list.length){if(box)box.remove();return;}
   const Lx=L();if(!box){box=document.createElement('section');box.className='ux-recent';const anchor=home.querySelector('.v7-new');if(anchor)home.insertBefore(box,anchor);else home.append(box);}
   box.innerHTML=`<div class="hd"><h2>${esc(Lx.recent)}</h2><button type="button" data-clear>${esc(Lx.clear)}</button><button type="button" data-forget>${esc(Lx.forget)}</button></div><div class="ls">${list.map((x,i)=>`<button type="button" class="ux-rf" data-i="${i}">${ICON[kindOf(x.name)]||ICON.pdf}<span class="n"><b>${esc(x.name)}</b><small>${esc(ago(x.time))} · ${Math.max(1,Math.round(x.size/1024))}KB</small></span><span class="x" role="button" data-x="${i}" title="${esc(Lx.remove)}" aria-label="${esc(Lx.remove)}">×</span></button>`).join('')}</div>`;

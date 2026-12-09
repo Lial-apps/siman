@@ -11,7 +11,8 @@
 if (window.SIMAN_CONV) return;
 const VER = '5.10.0';
 const $id = id => document.getElementById(id);
-const esc = t => String(t).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/* 6.10.13: גם חצאי זוג בודדים (surrogate) ו-U+FFFE/U+FFFF, שאינם חוקיים ב-XML ונכתבו כ-UTF-8 פגום */
+const esc = t => String(t).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, m => m.length === 2 ? m : '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const RTL_CH = /[\u0590-\u05FF\uFB1D-\uFB4F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/;
 const LTR_CH = /[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF]/;
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -135,7 +136,8 @@ async function collect(idx, opt, report, cancelled) {
           l.hidden = ch < W * H * .004;
         }
         await shapes(pg, bc, oc);
-        free(bc); free(oc); pg.origBlob = null;
+        /* 6.10.13: דף שלא נמצא בו כלום (טקסט מסובב שלא נקרא, סריקה ריקה) שומר את תמונת הדף, כדי שייכנס לקובץ כתמונה */
+        free(bc); free(oc); if (pg.blocks.length || (pg.images || []).length || (pg.tables || []).length || (pg.rules || []).length) pg.origBlob = null;
         await sleep0();
       }
     } finally { dc.destroy(); }
@@ -462,7 +464,8 @@ function buildFlow(pages, A, opt) {
       ...(pg.images || []).map(m => ({ type: 'img', top: m.top, m })),
       ...(pg.rules || []).map(r => ({ type: 'rule', top: r.top, r }))
     ].sort((a, b) => b.top - a.top);
-    if (!items.length && (pg.tilted || pg.ocr === false)) flow.push({ type: 'wholepage', pg });
+    /* 6.10.13: כל דף בלי פריטים נשמר (קודם דף סרוק שלא נקרא דולג), כדי שמספר הדפים יתאים */
+    if (!items.length) flow.push({ type: 'wholepage', pg });
     let P = null;
     const close = () => { if (P) { flow.push(P); P = null; } };
     for (const it of items) {
@@ -710,7 +713,20 @@ async function writeDocx(pages, A, opt, name) {
     }
     if (f.type === 'img' || f.type === 'wholepage') {
       let m = f.m;
-      if (f.type === 'wholepage') continue;
+      /* 6.10.13: דף בלי שום פריט נכנס כתמונת הדף כולו (או כדף ריק), בדף משלו; קודם דולג ומספר הדפים לא התאים */
+      if (f.type === 'wholepage') {
+        // בזרימה (בלי מעברי עמוד) הדף עומד לבד: מעבר לפניו, ומעבר אחריו כשיש עוד תוכן
+        const BR = '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr><w:r><w:br w:type="page"/></w:r></w:p>';
+        const brAfter = () => { if (!opt.pageBreaks && flow.slice(i + 1).some(x => x.type !== 'break')) body.push(BR); };
+        if (body.length && !opt.pageBreaks && body[body.length - 1] !== BR) body.push(BR);
+        const pg = f.pg, availH = Math.max(72, (pg.h - A.top - A.bottom) * .9);
+        if (!pg.origBlob) { body.push(`<w:p><w:pPr>${A.rtlDoc ? '<w:bidi/>' : ''}</w:pPr></w:p>`); brAfter(); prevBottom = null; pageFirst = false; continue; }
+        let w = textW, h = textW * pg.h / pg.w; if (h > availH) { w *= availH / h; h = availH; }
+        m = { ext: 'jpeg', blob: pg.origBlob, wpt: w, hpt: h };
+        imgN++; const rid = 'rIdImg' + imgN; z.file(`word/media/image${imgN}.jpeg`, m.blob); rels.push(`<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image${imgN}.jpeg"/>`);
+        body.push(`<w:p><w:pPr>${A.rtlDoc ? '<w:bidi/>' : ''}<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr>${imgXml(m, ctx, rid, 1000 + imgN, textW)}</w:p>`);
+        brAfter(); stats.img++; prevBottom = null; pageFirst = false; prevBox = false; continue;
+      }
       imgN++; const rid = 'rIdImg' + imgN; z.file(`word/media/image${imgN}.${m.ext}`, m.blob); rels.push(`<Relationship Id="${rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image${imgN}.${m.ext}"/>`);
       const cx = (m.x0 + m.x1) / 2, cc = (A.colL + A.colR) / 2; const jc = Math.abs(cx - cc) < (A.colR - A.colL) * .12 ? 'center' : ((cx > cc) === A.rtlDoc ? '' : 'end');
       const before = prevBottom != null ? clamp(prevBottom - m.top - 6, 0, 80) : 0;

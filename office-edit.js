@@ -23,7 +23,8 @@ const REL_IMG='http://schemas.openxmlformats.org/officeDocument/2006/relationshi
 const REL_DRAW='http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing';
 const XML_HEAD='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n';
 // 6.10.7: תווי בקרה אסורים ב-XML (Word ו-PowerPoint מסרבים לקובץ), אז הם יורדים בכל טקסט שנכתב
-const xmlSafe=s=>String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'');
+/* 6.10.13: גם U+FFFE/U+FFFF וחצאי זוג בודדים (קובץ .doc פגום מחזיר אותם), שנכתבים כ-XML לא חוקי */
+const xmlSafe=s=>String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g,'').replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g,m=>m.length===2?m:'');
 const esc=s=>xmlSafe(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 const HEB=/[\u0590-\u05FF\u0600-\u06FF]/;
 const FONT_NAME={alef:'Alef',heebo:'Heebo',rubik:'Rubik',noto:'Noto Sans Hebrew',david:'David',frank:'Frank Ruehl'};
@@ -483,9 +484,11 @@ async function addOverride(zip,part,type){
 }
 async function relsAdd(zip,relsPath,type,target){
   let x=zip.file(relsPath)?await zip.file(relsPath).async('string'):`${XML_HEAD}<Relationships xmlns="${NS.rel}"></Relationships>`;
+  /* 6.10.13: קובץ קשרים ריק שנסגר בעצמו: נפתח, אחרת הקשר לא נוסף והתמונה הפנתה ל-r:id שלא קיים */
+  x=x.replace(/<Relationships\b([^>]*?)\s*\/>\s*$/,(m,a)=>`<Relationships${a}></Relationships>`);
   const ids=[...x.matchAll(/\bId="rId(\d+)s?"/g)].map(m=>+m[1]);let n=Math.max(0,...ids)+1;
   const id='rId'+n+'s';
-  x=x.replace('</Relationships>',`<Relationship Id="${id}" Type="${type}" Target="${target}"/></Relationships>`);
+  x=x.replace('</Relationships>',()=>`<Relationship Id="${id}" Type="${type}" Target="${esc(target)}"/></Relationships>`);
   zip.file(relsPath,x);return id;
 }
 function freeName(zip,dir,base,ext){let i=1;while(zip.file(`${dir}/${base}${i}.${ext}`))i++;return`${dir}/${base}${i}.${ext}`;}
@@ -527,6 +530,8 @@ async function exportDocx(src,map,items){
   const R=map.paras,same=R.length===bodyP.length;
   const xmlIndex=i=>same?i:Math.min(bodyP.length-1,Math.round(i*(bodyP.length-1)/Math.max(1,R.length-1)));
   let id=Math.max(9000,...[...dom.getElementsByTagNameNS(NS.wp,'docPr')].map(e=>+e.getAttribute('id')||0))+1;
+  /* 6.10.13: מעל המספרים של docPr גם בכותרות ובהערות, כדי שלא יהיו מספרים כפולים בקובץ */
+  for(const n of Object.keys(zip.files))if(n!==docPath&&/^word\/[^/]+\.xml$/.test(n)){const s=await zip.file(n).async('string');for(const m of s.matchAll(/<\w+:docPr\b[^>]*\bid="(\d+)"/g))if(+m[1]>=id)id=+m[1]+1;}
   let z=251700000;
   await ensurePng(zip);
   const relsPath='word/_rels/document.xml.rels';
@@ -596,8 +601,11 @@ async function intoBlank(zip,relsPath,R,bodyP,pm,it,yy,id){
   if(it.type==='text'){
     let rPr=[...vr.childNodes].find(c=>c.localName==='rPr');if(!rPr){rPr=mk('rPr');vr.insertBefore(rPr,vr.firstChild);}
     for(const c of [...rPr.childNodes])if(c.localName==='u'||c.localName==='rtl')rPr.removeChild(c);
-    const u=mk('u');u.setAttributeNS(W_NS,'w:val','single');rPr.appendChild(u);
-    if(HEB.test(it.text))rPr.appendChild(mk('rtl'));
+    /* 6.10.13: u ו-rtl נכנסים במקומם לפי הסדר של התקן (לפני lang, cs וכו'); בסוף ה-rPr, Word אומר שהקובץ פגום */
+    const putIn=(el,later)=>{const nx=[...rPr.childNodes].find(c=>c.nodeType===1&&later.includes(c.localName));rPr.insertBefore(el,nx||null);};
+    const LATE=['rtl','cs','em','lang','eastAsianLayout','specVanish','oMath','rPrChange'];
+    const u=mk('u');u.setAttributeNS(W_NS,'w:val','single');putIn(u,['effect','bdr','shd','fitText','vertAlign',...LATE]);
+    if(HEB.test(it.text))putIn(mk('rtl'),LATE.slice(1));
     lines(it.text).forEach((l,i)=>{if(i)vr.appendChild(mk('br'));const t=mk('t');t.setAttribute('xml:space','preserve');t.textContent=xmlSafe(' '+l.trim()+' ');vr.appendChild(t);}); // 6.10.7: בלי תווי בקרה
   }else{
     // a signature (or a check mark): a picture tied to this spot in the text, so it moves with the line in Word,
@@ -652,6 +660,21 @@ function xText(id,it,p,cx,cy){
   return`<xdr:oneCellAnchor>${xFrom(p,cx,cy)}<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="${id}" name="סימן ${id}"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${Math.round(cx)}" cy="${Math.round(cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></xdr:spPr><xdr:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" rtlCol="0" anchor="t"><a:spAutoFit/></a:bodyPr><a:lstStyle/>${ps}</xdr:txBody></xdr:sp><xdr:clientData/></xdr:oneCellAnchor>`;
 }
 const SHEET_AFTER_DRAWING=/<(legacyDrawing|legacyDrawingHF|drawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)\b|<\/worksheet>/;
+/* 6.10.13: המקום של <drawing> רק בין הילדים הישירים של worksheet: extLst יש גם בתוך cfRule (פסי נתונים),
+   וקודם התגית נכנסה לשם ו-Excel ביקש לתקן את הקובץ */
+function drawingSpot(sx){
+  const after=new Set(['legacyDrawing','legacyDrawingHF','drawingHF','picture','oleObjects','controls','webPublishItems','tableParts','extLst']);
+  const re=/<(\/?)([\w.-]+:)?([\w.-]+)\b[^>]*?(\/?)>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>/g;let m,depth=0;
+  re.lastIndex=Math.max(0,sx.indexOf('<',sx.search(/<(\w+:)?worksheet\b/)+1));
+  while((m=re.exec(sx))){
+    if(!m[3])continue;
+    if(m[1]){if(depth===0)return m.index;depth--;continue;}   // </worksheet>
+    if(depth===0&&after.has(m[3]))return m.index;
+    if(depth===0&&m[3]==='sheetData'&&!m[4]){const e=/<\/([\w.-]+:)?sheetData>/g;e.lastIndex=re.lastIndex;const x=e.exec(sx);if(x){re.lastIndex=e.lastIndex;continue;}}   // דילוג על הנתונים עצמם
+    if(!m[4])depth++;
+  }
+  const m2=sx.match(SHEET_AFTER_DRAWING);return m2?m2.index:-1;
+}
 async function exportXlsx(src,map,items){
   const zip=await JSZip.loadAsync(src);
   await ensurePng(zip);
@@ -672,7 +695,7 @@ async function exportXlsx(src,map,items){
       await addOverride(zip,drawPath,'application/vnd.openxmlformats-officedocument.drawing+xml');
       const rid=await relsAdd(zip,sRels,REL_DRAW,'../drawings/'+drawPath.split('/').pop());
       if(!/xmlns:r=/.test(sx.slice(0,sx.indexOf('>',sx.indexOf('<worksheet')))))sx=sx.replace(/<worksheet\b/,`<worksheet xmlns:r="${NS.r}"`);
-      const m=sx.match(SHEET_AFTER_DRAWING);sx=sx.slice(0,m.index)+`<drawing r:id="${rid}"/>`+sx.slice(m.index);
+      const at=drawingSpot(sx);if(at<0)throw new Error('הגיליון המקורי לא נקרא');sx=sx.slice(0,at)+`<drawing r:id="${rid}"/>`+sx.slice(at);
       zip.file(sheetPath,sx);
     }
     let dx=await zip.file(drawPath).async('string');
@@ -689,7 +712,8 @@ async function exportXlsx(src,map,items){
         const rid=await relsAdd(zip,dRels,REL_IMG,'../media/'+name.split('/').pop());add+=xPic(id,rid,p,cx,cy);}
       id++;placed++;
     }
-    dx=dx.replace(/<\/xdr:wsDr>\s*$/,add+'</xdr:wsDr>');
+    dx=dx.replace(/<xdr:wsDr\b([^>]*?)\s*\/>\s*$/,(m,a)=>`<xdr:wsDr${a}></xdr:wsDr>`);   // 6.10.13: ציור ריק שנסגר בעצמו: נפתח, אחרת החתימה לא נכנסה
+    dx=dx.replace(/<\/xdr:wsDr>\s*$/,()=>add+'</xdr:wsDr>');
     zip.file(drawPath,dx);
   }
   return{bytes:await zip.generateAsync({type:'uint8array',compression:'DEFLATE'}),placed,exact:true};

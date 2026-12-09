@@ -311,7 +311,8 @@ const OFFICE = (() => {
   /* ---------------- extraction into a brand-new file ---------------- */
   const isHeb = t => /[\u0590-\u05FF]/.test(t);
   // 6.10.7: פונקציה אחת לקובץ החדש: גם " (שם גיליון עם מירכאות שבר את workbook.xml) וגם תווי בקרה, שאסורים ב-XML
-  const ctl = t => String(t).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+  /* 6.10.13: גם U+FFFE/U+FFFF וחצאי זוג בודדים (טקסט שחולץ מחלק פגום), שאסורים ב-XML */
+  const ctl = t => String(t).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, m => m.length === 2 ? m : '');
   const esc = t => ctl(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   async function extractToNew(res) {
     const c = content(res), f = res.files;

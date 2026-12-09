@@ -114,7 +114,8 @@ function setOrdered(parent, el, order, prefix) {
 const TURNED = new WeakSet();
 const once = root => { if (TURNED.has(root)) return false; TURNED.add(root); return true; };
 // 6.10.7: תווי בקרה אסורים ב-XML, ו-Word / PowerPoint מסרבים לפתוח קובץ שיש בו כאלה
-const xmlSafe = s => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+/* 6.10.13: גם U+FFFE/U+FFFF וחצאי זוג בודדים מתשובת התרגום, שהיו נכתבים כ-XML לא חוקי */
+const xmlSafe = s => String(s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '').replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\uD800-\uDFFF]/g, m => m.length === 2 ? m : '');
 function ensure(doc, parent, name, order, prefix) {
   let p = kid(parent, name);
   if (!p) { p = doc.createElementNS(W, name); setOrdered(parent, p, order, prefix); }

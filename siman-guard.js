@@ -50,7 +50,7 @@ function loadTurnstile() {
   return tsLoad || (tsLoad = new Promise((res, rej) => {
     const s = document.createElement('script');
     s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-    s.async = true; s.onload = () => res(); s.onerror = () => { tsLoad = null; rej(new Error('turnstile blocked')); };
+    s.async = true; s.onload = () => res(); s.onerror = () => { tsLoad = null; s.remove(); rej(new Error('turnstile blocked')); }; /* 6.10.13: חסום: כל בקשה הוסיפה עוד תג script לדף */
     document.head.append(s);
   }));
 }

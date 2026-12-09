@@ -61,6 +61,17 @@ function clientIp(req) {
   const full = b === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
   return full.slice(0, 4).map(x => x.replace(/^0+(?=.)/, '') || '0').join(':') + '::/64';
 }
+// 6.10.13: ניקוי pings ישנים, לכל היותר פעם בשעה בכל מופע. /summary קורא מ-pings רק 30 יום אחורה (d30),
+// לכן נמחק רק מה שלפני 40 יום, עד 5000 שורות בכל פעם (לפי האינדקס pings_day).
+// devices לא נמחקת: /summary סופר בה את כל המכשירים אי פעם (total), ושורה אחת לכל מכשיר מוגבלת ב-120 לשעה לכתובת.
+let cleanHour = 0;
+function cleanOld(env) {
+  const h = Math.floor(Date.now() / 36e5);
+  if (h === cleanHour) return null;
+  cleanHour = h;
+  return env.DB.prepare('DELETE FROM pings WHERE rowid IN (SELECT rowid FROM pings WHERE day < ? LIMIT 5000)')
+    .bind(day(new Date(Date.now() - 40 * 864e5))).run().catch(() => { cleanHour = 0; });
+}
 function failsOf(ip, add) {
   const h = Math.floor(Date.now() / 36e5);
   if (h !== keyFailsHour || keyFails.size > 20000) { keyFails.clear(); keyFailsHour = h; }
@@ -69,7 +80,7 @@ function failsOf(ip, add) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url), origin = req.headers.get('Origin') || '';
     const cors = { 'Access-Control-Allow-Origin': ALLOWED.includes(origin) ? origin : ALLOWED[0], 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Vary': 'Origin' };
     const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
@@ -95,6 +106,8 @@ export default {
         env.DB.prepare('INSERT INTO devices (id, first, last, ver, platform, installed, reg) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET last = excluded.last, ver = excluded.ver, platform = excluded.platform, installed = excluded.installed, reg = excluded.reg')
           .bind(id, d, d, ver, platform, installed, reg),
       ]);
+      const cl = cleanOld(env);   // 6.10.13: ברקע, אחרי התשובה
+      if (cl) { if (ctx && ctx.waitUntil) ctx.waitUntil(cl); else await cl; }
       return json({ ok: true });
     }
 

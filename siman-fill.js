@@ -1021,6 +1021,8 @@ async function autoFill() {
 function undoAuto() {
   if (!AUTO || AUTO.doc !== S.doc) return;
   const set = new Set(AUTO.ids);
+  // 6.10.13: הביטול נרשם כשינוי בקובץ (לפני: אחרי שמירה הקובץ נשאר "שמור" עם המילוי שבוטל, ו-Ctrl+Z החזיר רק חלק מהמילוי)
+  if (typeof snapshot === 'function') snapshot();
   S.anns = S.anns.filter(a => !set.has(a.id));
   F.list.forEach(t => { if (set.has(t.ann)) t.ann = null; });
   AUTO = null; S.pages.forEach(P => { drawAnns(P); paint(P); }); bar(); hideUndo();

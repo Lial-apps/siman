@@ -370,6 +370,8 @@ function dzEnd(K, opt) {
 async function dzHandle(m) {
   if (m.type === 'dz-load') { await dzLoad(); return {}; }
   if (m.type === 'dz-begin') { await dzLoad(); DS = { windows: [] }; return {}; }
+  // 6.10.13: הפרדה שבוטלה: המצב שלה משתחרר
+  if (m.type === 'dz-free') { DS = null; return {}; }
   if (m.type === 'dz-win') { await dzWindow(m.audio, m.offset, !!m.first, !!m.last); return {}; }
   // 5.10.1: windows worked out in other workers, joined here
   if (m.type === 'dz-win1') { await dzLoad(); const saved = DS; DS = null; try { return { win: await dzWindow(m.audio, m.offset, !!m.first, !!m.last) }; } finally { DS = saved; } }

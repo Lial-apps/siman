@@ -238,7 +238,9 @@ function dockSign(mine){
       `<label class="ck"><input type="checkbox" id="agree"> אני מסכים/ה לחתום על המסמך באופן אלקטרוני, ומאשר/ת שזו החתימה שלי.</label>
        <div class="row"><button class="btn pri grow" id="finish" disabled>סיום וחתימה</button></div>`}
       ${M.mode==='open'?'':'<div class="row" style="justify-content:center"><button class="btn link" id="decline">לא מעוניין/ת לחתום</button></div>'}`;
-    const nx=$('next');if(nx)nx.onclick=()=>{const f=left()[0];const el=document.querySelector(`.f[data-id="${f.id}"]`);el.scrollIntoView({behavior:'smooth',block:'center'});setTimeout(()=>openField(f),350);};
+    /* 6.10.13: שדה בלי עמוד מצויר (אין אלמנט) לא מפיל את הכפתור: מדלגים לשדה הבא שיש לו מקום על הדף; אם אין כזה, פותחים את השדה בלי גלילה */
+    const nx=$('next');if(nx)nx.onclick=()=>{const L=left();if(!L.length)return;const elOf=f=>document.querySelector(`.f[data-id="${f.id}"]`);
+      const f=L.find(elOf)||L[0];const el=elOf(f);if(!el){openField(f);return;}el.scrollIntoView({behavior:'smooth',block:'center'});setTimeout(()=>openField(f),350);};
     const ag=$('agree');if(ag)ag.onchange=()=>{$('finish').disabled=!ag.checked;};
     const fin=$('finish');if(fin)fin.onclick=submit;
     if($('decline'))$('decline').onclick=decline;

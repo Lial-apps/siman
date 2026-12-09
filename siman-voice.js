@@ -296,16 +296,22 @@ async function diarize(pcm, K, onProg, opt) {
   }
   await ASR.call({ type: 'dz-begin' });
   const W = 10 * SR, H = 5 * SR;
-  for (let o = 0, first = true; o < pcm.length; o += H, first = false) {
+  try {
+    for (let o = 0, first = true; o < pcm.length; o += H, first = false) {
+      halt();
+      const last = o + W >= pcm.length;
+      const win = pcm.slice(o, Math.min(pcm.length, o + W));
+      await ASR.call({ type: 'dz-win', audio: win, offset: o / SR, first, last }, [win.buffer]);
+      if (onProg) onProg(Math.min(1, (o + W) / pcm.length));
+      if (last) break;
+    }
     halt();
-    const last = o + W >= pcm.length;
-    const win = pcm.slice(o, Math.min(pcm.length, o + W));
-    await ASR.call({ type: 'dz-win', audio: win, offset: o / SR, first, last }, [win.buffer]);
-    if (onProg) onProg(Math.min(1, (o + W) / pcm.length));
-    if (last) break;
+    return await ASR.call({ type: 'dz-end', speakers: K || 0, minSpeakers: (opt && opt.minK) || 0, kind: (opt && opt.kind) || '' });
+  } catch (e) {
+    // 6.10.13: ביטול או שגיאה באמצע: מצב ההפרדה בעובד (כ-6MB לשעה) משתחרר מיד ולא מחכה להפרדה הבאה
+    ASR.dzFree();
+    throw e;
   }
-  halt();
-  return ASR.call({ type: 'dz-end', speakers: K || 0, minSpeakers: (opt && opt.minK) || 0, kind: (opt && opt.kind) || '' });
 }
 // 5.9.6: a two-channel call: in each 20 ms the louder side (by 6 dB) is speaking; short flickers are smoothed away
 function turnsFromStereo(st) {
@@ -440,6 +446,8 @@ const ASR = (() => {
     // זיהוי הדוברים שומר מצב בעובד, ולכן תמיד בעובד הראשון
     call: (msg, tr) => ask(first(), msg, tr),
     dzLoad(progress) { onProg = progress || null; return ask(first(), { type: 'dz-load' }); },
+    // 6.10.13: רק כשהעובד עוד חי (אם נסגר, המצב נעלם איתו; לא פותחים עובד חדש בשביל זה)
+    dzFree() { if (lanes[0]) ask(lanes[0], { type: 'dz-free' }).catch(() => {}); },
     // 6.10.11: keep = המנוע של הקלטה שרצה עכשיו: העובד שלו לא נסגר
     stop(keep) { clearTimeout(sweepT); const kk = keep ? keyOf(keep) : null; for (const L of lanes.slice()) if (L.key !== kk) drop(L); primary = lanes[0] || null; },
   };
@@ -1069,11 +1077,17 @@ async function transcribeFile(file, opts) {
   const gone = () => JOB.gone === id;
   const put = x => gone() ? Promise.reject(abortErr()) : DB.put(x);
   const awake = keepAwake();
+  let noAudio = '';   // 6.10.13: השמע לא נשמר והתמליל חדש: לא נוצר פריט "נכשל" שאי אפשר לנסות שוב
   try {
     // the audio is kept on the device first: nothing is lost if something fails
     if (gone()) throw abortErr();
     // 6.10.12: אין מקום לשמור הקלטה במכשיר: היא יורדת כקובץ (כמו בהקלטה של דובר אחד) ולא הולכת לאיבוד
-    try { await DB.putAudio(id, file); } catch (e) { if (opts.recId && dlFile(file, file.name || 'הקלטה.webm')) say('לא הצלחתי לשמור את ההקלטה באפליקציה (אולי אין מקום במכשיר). היא ירדה כקובץ: אפשר לתמלל אותו מ"קובץ"'); throw e; }
+    try { await DB.putAudio(id, file); } catch (e) {
+      const dl = opts.recId && dlFile(file, file.name || 'הקלטה.webm');
+      if (!prev) noAudio = (opts.recId ? 'לא הצלחתי לשמור את ההקלטה באפליקציה (אולי אין מקום פנוי במכשיר), ולכן לא נוצר תמליל.' : 'לא הצלחתי לשמור את הקובץ באפליקציה (אולי אין מקום פנוי במכשיר), ולכן לא נוצר תמליל.') + (dl ? ' ההקלטה ירדה כקובץ: אפשר לתמלל אותו מ"קובץ"' : ' אפשר לפנות מקום ולנסות שוב');
+      else if (dl) say('לא הצלחתי לשמור את ההקלטה באפליקציה (אולי אין מקום במכשיר). היא ירדה כקובץ: אפשר לתמלל אותו מ"קובץ"');
+      throw e;
+    }
     await put(rec());
     if (opts.recId) recDone(opts.recId);   // 6.10.9: ההקלטה שמורה בספרייה, החלקים הזמניים נמחקים
     // 1. the engine (downloaded once, then from the device)
@@ -1187,6 +1201,16 @@ async function transcribeFile(file, opts) {
     if (onWork && !JOB.queue.length) await openItem(id);
     else say('התמליל מוכן: ' + item.title + (root.hidden ? ' (בתמלול ← הספרייה)' : ''));
   } catch (e) {
+    // 6.10.13: בלי שמע שמור אין מה לנסות שוב: לא נשמר פריט בספרייה, ומוצגת הודעה ברורה בלי כפתור "לנסות שוב"
+    if (noAudio) {
+      const s = root.querySelector('#vxWork');
+      if (s && s.classList.contains('on')) {
+        const now = s.querySelector('.vx-steps li.now'); if (now) now.className = '';
+        const h = s.querySelector('#vxWorkHint'); h.textContent = noAudio; h.style.color = '#C2362B';
+        const c = s.querySelector('#vxCancel'); c.textContent = 'חזרה'; c.onclick = () => show('new');
+      } else say(noAudio);
+      throw e;
+    }
     item.status = 'failed'; item.error = friendly(e); item.errorInfo = e && e.name !== 'AbortError' ? errInfo(e) : '';
     if (item.segments.length) item.segments = normalize(item.segments);
     // 6.10.9: נכשל באמצע: נשאר התמליל הארוך יותר (הישן, אם החדש קצר ממנו)
@@ -1330,12 +1354,21 @@ function speakersOf(segs, old) {
 const spkName = (it, id) => { const s = it.speakers[id]; if (s && s.name) return s.name; const n = String(id).replace(/\D/g, '') || '1'; return 'דובר ' + n; };
 const plain = segs => segs.map(s => s.text).join('\n');
 const forAi = it => it.segments.map(s => `${s.start != null ? '[' + clock2(s.start) + '] ' : ''}${it.speakers[s.spk] && it.speakers[s.spk].name ? it.speakers[s.spk].name + ' (' + s.spk + ')' : s.spk}: ${s.text}`).join('\n');
+// 6.10.13: משימה או תאריך שה-AI החזיר כמחרוזת נהיים { what }, ו-null נשמט (אחרת התצוגה וה-Word נשברים או כותבים undefined)
+function fixAnalysis(a) {
+  if (!a || typeof a !== 'object') return a;
+  const fix = arr => Array.isArray(arr) ? arr.filter(t => t != null && t !== '').map(t => typeof t === 'object' ? t : { what: String(t) }) : [];
+  a.tasks = fix(a.tasks); a.dates = fix(a.dates);
+  for (const k of ['points', 'decisions', 'facts', 'questions']) { const v = a[k]; a[k] = (Array.isArray(v) ? v : v ? [v] : []).filter(x => x != null && x !== '').map(String); }
+  return a;
+}
 function applyAnalysis(it, a) {
   if (!a) return;
-  it.analysis = a;
+  it.analysis = fixAnalysis(a);
   if (a.title && !it.titleEdited) it.title = String(a.title).slice(0, 120);
   const named = [];
   for (const s of a.speakers || []) {
+    if (!s || typeof s !== 'object') continue;   // 6.10.13
     const id = String(s.id || '').trim(); const nm = String(s.name || '').trim();
     if (it.speakers[id] && nm && !it.speakers[id].name && nm.length < 40 && !/^(spk|דובר|speaker)/i.test(nm)) { it.speakers[id].name = nm; it.speakers[id].auto = true; named.push(nm); }
     if (it.speakers[id] && s.role) it.speakers[id].role = String(s.role).slice(0, 40);
@@ -1357,11 +1390,19 @@ async function openItem(id) {
     const c = s.querySelector('#vxCancel'); c.textContent = 'חזרה'; c.onclick = () => show('lib');
     const again = el('button', 'vx-btn pri', 'לתמלל שוב'); again.style.marginInlineEnd = '8px'; again.onclick = () => retry(id); c.before(again);
     if (it.errorInfo) techBox(s.querySelector('.vx-work'), it.errorInfo);
+    // 6.10.13: פריט ישן שהשמע שלו לא נשמר: "לתמלל שוב" לא יכול לעבוד, ולכן מוצעת מחיקה עם הסבר
+    DB.getAudio(id).then(b => {
+      if (b || !again.isConnected) return;
+      h.textContent = 'השמע של התמליל הזה לא נשמר במכשיר, ולכן אי אפשר לתמלל אותו שוב. אם יש לכם את הקובץ, אפשר לתמלל אותו מ"קובץ"';
+      again.textContent = 'למחוק את הפריט';
+      again.onclick = async () => { if (!confirm('למחוק את הפריט מהספרייה?')) return; jobDrop(id); await DB.del(id).catch(() => {}); refreshCount(); show('lib'); };
+    }).catch(() => {});
     return;
   }
   if (root && root.hidden) { if (!open('doc')) return; }
   else if (!root) { if (!open('doc')) return; }
   V = it; if (!V.tr) V.tr = {}; if (!V.chat) V.chat = []; if (!V.tasksDone) V.tasksDone = {};
+  fixAnalysis(V.analysis);   // 6.10.13: גם סיכום ישן שנשמר לפני התיקון
   V.blob = await DB.getAudio(id).catch(() => null);
   renderDoc();
   show('doc');
@@ -1806,10 +1847,12 @@ function trMenu(anchor) {
   m.innerHTML = `<div class="cap">תרגום מתחת לכל שורה</div>` + Object.entries(TR_TARGETS).map(([k, v]) => `<button data-l="${k}">${SHOW_TR === k ? '✓ ' : ''}${v}</button>`).join('') + (SHOW_TR ? '<hr><button data-l="">בלי תרגום</button>' : '');
   m.querySelectorAll('[data-l]').forEach(b => b.onclick = async () => {
     closeMenu(); const l = b.dataset.l;
-    if (l && !(V.tr[l] && V.tr[l].every(Boolean)) && !cloudOk('תרגום התמליל')) return;
+    // 6.10.13: שורה שתורגמה למחרוזת ריקה היא "תורגמה" (מחרוזת), ורק null/undefined חסרה. לפני: נשלחה שוב בכל פעם
+    const done = x => typeof x === 'string';
+    if (l && !(V.tr[l] && V.segments.every((s, i) => done(V.tr[l][i]))) && !cloudOk('תרגום התמליל')) return;
     if (!l) { SHOW_TR = ''; renderLines(); updTrBtn(); return; }
     const have = V.tr[l];
-    const missing = V.segments.map((s, i) => have && have[i] ? null : i).filter(i => i != null);
+    const missing = V.segments.map((s, i) => have && done(have[i]) ? null : i).filter(i => i != null);
     if (missing.length) {
       const btn = root.querySelector('#vxTrBtn'); btn.disabled = true; btn.textContent = 'מתרגם…';
       const v = V;
@@ -1820,7 +1863,7 @@ function trMenu(anchor) {
           const part = missing.slice(o, o + 3000);
           if (missing.length > 3000) btn.textContent = 'מתרגם… ' + Math.round(o / missing.length * 100) + '%';
           const r = await call('translate', { target: l, segments: part.map(i => v.segments[i].text) });
-          part.forEach((i, k) => { arr[i] = (r.segments || [])[k]; });
+          part.forEach((i, k) => { const t = (r.segments || [])[k]; arr[i] = t == null ? null : String(t); });   // 6.10.13: '' נשמר כ-'' (תורגם), חסר נשאר null
           v.tr[l] = arr; keepFor(v);   // 6.10.9: התרגום נשמר בתמליל שתורגם
         }
         count('voice_translate');
@@ -2352,7 +2395,7 @@ function mdExport() {
   if (a.summary) L.push('## סיכום', '', a.summary, '');
   if (a.points && a.points.length) L.push('## נקודות עיקריות', '', ...a.points.map(p => '- ' + p), '');
   if (a.decisions && a.decisions.length) L.push('## מה סוכם', '', ...a.decisions.map(p => '- ' + p), '');
-  if (a.tasks && a.tasks.length) L.push('## משימות', '', ...a.tasks.map((t, k) => `- [${V.tasksDone[k] ? 'x' : ' '}] ${t.what}${t.who || t.when ? ' (' + [nameFor(t.who), t.when].filter(Boolean).join(', ') + ')' : ''}`), '');
+  if (a.tasks && a.tasks.length) L.push('## משימות', '', ...a.tasks.map((t, k) => `- [${V.tasksDone[k] ? 'x' : ' '}] ${t.what || ''}${t.who || t.when ? ' (' + [nameFor(t.who), t.when].filter(Boolean).join(', ') + ')' : ''}`), '');
   if (V.chapters && V.chapters.length) L.push('## פרקים', '', ...V.chapters.map(c => `- **${clock2(c.t)}** ${c.title}${c.desc ? ' — ' + c.desc : ''}`), '');
   L.push('## תמליל', '');
   let prev = null;
@@ -2496,11 +2539,13 @@ function transcriptDocx() {
   if (a) {
     out.push(P([R('סיכום', { b: true, size: 28 })], { style: 'Heading1', keep: true }));
     out.push(P([R(a.summary || '')]));
-    const sec = (h, arr) => { if (!arr || !arr.length) return; out.push(P([R(h, { b: true, size: 26, color: '#2E58CC' })], { style: 'Heading2', keep: true })); arr.forEach(x => out.push(P([R('•  ' + x)], { ind: 360, hang: 0, after: 60 }))); };
+    // 6.10.13: null ברשימה לא נכתב "null"
+    const sec = (h, arr) => { arr = Array.isArray(arr) ? arr.filter(x => x != null && x !== '') : []; if (!arr.length) return; out.push(P([R(h, { b: true, size: 26, color: '#2E58CC' })], { style: 'Heading2', keep: true })); arr.forEach(x => out.push(P([R('•  ' + x)], { ind: 360, hang: 0, after: 60 }))); };
     sec('הנקודות העיקריות', a.points);
     sec('מה סוכם', a.decisions);
-    sec('משימות', (a.tasks || []).map(t => t.what + (t.who || t.when ? ' (' + [nameFor(t.who), t.when].filter(Boolean).join(', ') + ')' : '')));
-    sec('תאריכים', (a.dates || []).map(d => d.what + (d.date || d.time ? ' — ' + [d.date ? fmtDate(d.date) : '', d.time].filter(Boolean).join(' ') : '')));
+    // 6.10.13: משימה בלי what לא נכתבת "undefined"
+    sec('משימות', (a.tasks || []).map(t => (t.what || '') + (t.who || t.when ? ' (' + [nameFor(t.who), t.when].filter(Boolean).join(', ') + ')' : '')));
+    sec('תאריכים', (a.dates || []).map(d => (d.what || '') + (d.date || d.time ? ' — ' + [d.date ? fmtDate(d.date) : '', d.time].filter(Boolean).join(' ') : '')));
     sec('נשאר פתוח', a.questions);
   }
   out.push(P([R('התמליל המלא', { b: true, size: 28 })], { style: 'Heading1', keep: true, before: 240 }));

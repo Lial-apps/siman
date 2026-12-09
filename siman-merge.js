@@ -147,6 +147,7 @@ function close(){if(!dlg||!dlg.open)return;dlg.close();
   /* 6.10.11: מנקים את תוכן החלון ועוצרים את ציור התמונות הקטנות, כדי שלא ימשיך לצייר ולהחזיק זיכרון אחרי הסגירה */
   if(splitIO){splitIO.disconnect();splitIO=null;}const mb=dlg.querySelector('#msBody');if(mb)mb.replaceChildren();
   if(st){for(const x of st.extra)try{x.doc&&x.doc.destroy();}catch(_){}
+    st.extra=[]; /* 6.10.13: הבתים של הקבצים שנוספו לא נשמרים בזיכרון אחרי הסגירה */
     // the page selection carries over to the "pages" panel
     if(typeof S!=='undefined'&&S.sel){S.sel=new Set(st.sel);try{updateSel();}catch(_){}}}
 }
@@ -185,7 +186,11 @@ function renderMerge(body){
 async function thumb(slot,page,f){
   try{
     let pg=page;
-    if(!pg&&f){if(!f.doc){const lib=window.pdfjsLib||window['pdfjs-dist/build/pdf'];f.doc=await lib.getDocument({data:f.bytes.slice(0),isEvalSupported:false}).promise;}pg=await f.doc.getPage(1);}
+    /* 6.10.13: הבטחה אחת לקובץ: render חוזר (חצי סדר) לפני שהטעינה הסתיימה פתח מסמך pdf.js שני שלא שוחרר.
+       מסמך שנטען אחרי שהקובץ הוסר או שהחלון נסגר משוחרר מיד */
+    if(!pg&&f){if(!f.docP){const lib=window.pdfjsLib||window['pdfjs-dist/build/pdf'];
+        f.docP=lib.getDocument({data:f.bytes.slice(0),isEvalSupported:false}).promise.then(d=>{if(!dlg.open||!st||!st.extra.includes(f)){d.destroy();throw new Error('gone');}f.doc=d;return d;});}
+      pg=await (await f.docP).getPage(1);}
     if(!pg||!slot.isConnected)return;
     const v1=pg.getViewport({scale:1});const dpr=Math.min(2,devicePixelRatio||1);const sc=Math.min(60/v1.width,60/v1.height);
     const v=pg.getViewport({scale:sc*dpr});const c=document.createElement('canvas');c.width=Math.ceil(v.width);c.height=Math.ceil(v.height);

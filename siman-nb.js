@@ -94,6 +94,8 @@
   }
   document.addEventListener('paste', function (e) {
     if (!homeShown()) return;
+    /* 6.10.13: מסך הסריקה (או חלון) פתוח מעל מסך הבית: תמונה שהודבקה שם נפתחה גם כקובץ מאחוריו */
+    if (e.defaultPrevented || document.querySelector('dialog[open], .scn:not([hidden])')) return;
     var t = e.target;
     if (t && t !== document.querySelector('.nb-field') && (t.isContentEditable || /INPUT|TEXTAREA/.test(t.tagName))) return;
     var files = e.clipboardData && e.clipboardData.files;

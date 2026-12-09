@@ -180,12 +180,19 @@ function readStyles(sdoc){
   }
   return out;
 }
-function ensureStyles(files){
-  let s=txt(files,'word/styles.xml');
-  if(!s){s=XML_HEAD+`<w:styles xmlns:w="${W}"></w:styles>`;put(files,'word/styles.xml',s);
-    ctEnsureOverride(files,'word/styles.xml',OX+'wordprocessingml.styles+xml');addRel(files,'word/document.xml',RT.styles,'styles.xml');}
+/* 6.10.13: חלק הסגנונות לפי הקשר של המסמך, לא לפי שם קבוע (קובץ שבו לחלק שם אחר קיבל חלק שני וקשר כפול) */
+function stylesPart(files,docPart){
+  const r=relsOf(files,docPart).find(x=>x.type===RT.styles&&x.mode!=='External');
+  return r?resolveTarget(docPart,r.target):docPart.slice(0,docPart.lastIndexOf('/')+1)+'styles.xml';
+}
+function ensureStyles(files,docPart){
+  const sp=stylesPart(files,docPart);
+  let s=txt(files,sp);
+  if(!s){s=XML_HEAD+`<w:styles xmlns:w="${W}"></w:styles>`;put(files,sp,s);
+    ctEnsureOverride(files,sp,OX+'wordprocessingml.styles+xml');
+    if(!relsOf(files,docPart).some(x=>x.type===RT.styles))addRel(files,docPart,RT.styles,sp.slice(sp.lastIndexOf('/')+1));}
   // 6.10.11: שורש ריק שנסגר בעצמו (<w:styles …/>): נפתח, כדי שהסגנונות של הסרגל ייכנסו (קודם הוספתם נכשלה בשקט)
-  if(/<w:styles\b[^>]*\/>\s*$/.test(s)){s=s.replace(/<w:styles\b([^>]*?)\s*\/>\s*$/,(m,a)=>`<w:styles${a}></w:styles>`);put(files,'word/styles.xml',s);}
+  if(/<w:styles\b[^>]*\/>\s*$/.test(s)){s=s.replace(/<w:styles\b([^>]*?)\s*\/>\s*$/,(m,a)=>`<w:styles${a}></w:styles>`);put(files,sp,s);}
   const d=parseXml(s);const have=readStyles(d);
   const normal=have.find(x=>x.type==='paragraph'&&x.def)||have.find(x=>x.name==='normal');
   const ids=new Set(have.map(x=>x.id));let add='';
@@ -194,7 +201,8 @@ function ensureStyles(files){
     let id=b.id;while(ids.has(id))id+='_';ids.add(id);
     add+=`<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${b.name}"/>${normal?`<w:basedOn w:val="${normal.id}"/><w:next w:val="${normal.id}"/>`:''}<w:uiPriority w:val="9"/><w:qFormat/><w:pPr>${b.ppr}</w:pPr><w:rPr>${b.rpr}</w:rPr></w:style>`;
   }
-  if(add){s=s.replace(/<\/w:styles>\s*$/,add+'</w:styles>');put(files,'word/styles.xml',s);}
+  if(add){s=s.replace(/<\/w:styles>\s*$/,add+'</w:styles>');put(files,sp,s);}
+  return sp;
 }
 function addRel(files,part,type,target,mode){
   const rp=relsPathOf(part);let s=txt(files,rp)||(XML_HEAD+'<Relationships xmlns="'+NS.rel+'"></Relationships>');
@@ -212,18 +220,24 @@ function numIns(s,xml,abs){
   const i=s.search(abs?/<w:num\b|<w:numIdMacAtCleanup\b/:/<w:numIdMacAtCleanup\b/);
   return i>=0?s.slice(0,i)+xml+s.slice(i):s.replace(/<\/w:numbering>\s*$/,xml+'</w:numbering>');
 }
+/* 6.10.13: גם חלק המספור לפי הקשר של המסמך (כמו הסגנונות) */
+function numberingPart(files,docPart){
+  const r=relsOf(files,docPart).find(x=>x.type===RT.numbering&&x.mode!=='External');
+  return r?resolveTarget(docPart,r.target):docPart.slice(0,docPart.lastIndexOf('/')+1)+'numbering.xml';
+}
 function ensureNumbering(files,docPart){
-  let s=txt(files,'word/numbering.xml');
+  const np=numberingPart(files,docPart);
+  let s=txt(files,np);
   if(!s){s=XML_HEAD+`<w:numbering xmlns:w="${W}"></w:numbering>`;
-    ctEnsureOverride(files,'word/numbering.xml',OX+'wordprocessingml.numbering+xml');
-    const rels=txt(files,relsPathOf(docPart))||'';if(!rels.includes(RT.numbering))addRel(files,docPart,RT.numbering,'numbering.xml');}
+    ctEnsureOverride(files,np,OX+'wordprocessingml.numbering+xml');
+    const rels=txt(files,relsPathOf(docPart))||'';if(!rels.includes(RT.numbering))addRel(files,docPart,RT.numbering,np.slice(np.lastIndexOf('/')+1));}
   // 6.10.11: שורש ריק שנסגר בעצמו (<w:numbering …/>): נפתח; קודם הרשימות של סימן לא נכנסו, והתבליטים הפנו למספור שלא קיים
   s=s.replace(/<w:numbering\b([^>]*?)\s*\/>\s*$/,(m,a)=>`<w:numbering${a}></w:numbering>`);
   // 6.10.7: הרשימות של סימן מסומנות בשם (SimanBullets / SimanNumbers): אם כבר יש אותן בקובץ, משתמשים בהן ולא מוסיפים עוד זוג בכל פתיחה
   const mine=nm=>{for(const m of s.matchAll(/<w:abstractNum\b[^>]*w:abstractNumId="(\d+)"[^>]*>([\s\S]*?)<\/w:abstractNum>/g))if(new RegExp(`<w:name w:val="${nm}"\\s*/>`).test(m[2]))return m[1];return null;};
   const numOf=a=>{const m=a&&new RegExp(`<w:num\\b[^>]*w:numId="(\\d+)"[^>]*>\\s*<w:abstractNumId w:val="${a}"\\s*/>\\s*</w:num>`).exec(s);return m?+m[1]:null;};
   const oa1=mine('SimanBullets'),oa2=mine('SimanNumbers'),on1=numOf(oa1),on2=numOf(oa2);
-  if(on1&&on2)return{bullet:on1,decimal:on2,decAbs:+oa2};
+  if(on1&&on2)return{bullet:on1,decimal:on2,decAbs:+oa2,path:np};
   const absIds=[...s.matchAll(/<w:abstractNum\b[^>]*w:abstractNumId="(\d+)"/g)].map(m=>+m[1]);
   const numIds=[...s.matchAll(/<w:num\b[^>]*w:numId="(\d+)"/g)].map(m=>+m[1]);
   const a1=Math.max(0,...absIds)+1,a2=a1+1,n1=Math.max(0,...numIds)+1,n2=n1+1;
@@ -233,8 +247,8 @@ function ensureNumbering(files,docPart){
   const absXml=abs(a1,'b')+abs(a2,'n');
   s=numIns(s,absXml,true);
   s=numIns(s,`<w:num w:numId="${n1}"><w:abstractNumId w:val="${a1}"/></w:num><w:num w:numId="${n2}"><w:abstractNumId w:val="${a2}"/></w:num>`);
-  put(files,'word/numbering.xml',s);
-  return{bullet:n1,decimal:n2,decAbs:a2};
+  put(files,np,s);
+  return{bullet:n1,decimal:n2,decAbs:a2,path:np};
 }
 
 /* ---------- the working copy of document.xml ---------- */
@@ -314,13 +328,13 @@ async function prepare(bytes){
   const files=bytes?await readZip(bytes):blankDocx();
   const docPart=mainPart(files);
   if(!files.has(docPart))throw new Error('לא נמצא תוכן Word בקובץ');
-  ensureStyles(files);
+  const stylesPath=ensureStyles(files,docPart);
   const num=ensureNumbering(files,docPart);
   const docStr=txt(files,docPart);
   const norm=parseXml(docStr);const body=norm.getElementsByTagNameNS(W,'body')[0];
   if(!body)throw new Error('לא נמצא גוף המסמך');
   unwrap(body);splitAtomRuns(norm);
-  const sdoc=parseXml(txt(files,'word/styles.xml'));
+  const sdoc=parseXml(txt(files,stylesPath));
   const sb=styleBidiMap(sdoc);const heb=hebrewMajority(norm);
   // the copy that is drawn on screen
   const view=norm.cloneNode(true);
@@ -348,7 +362,7 @@ async function prepare(bytes){
     if(heb)csRun(kid(s,'rPr'));
   }
   if(heb){const d=vs.getElementsByTagNameNS(W,'rPrDefault')[0];if(d)csRun(kid(d,'rPr'));}
-  const vfiles=new Map(files);put(vfiles,docPart,ser(view));put(vfiles,'word/styles.xml',ser(vs));
+  const vfiles=new Map(files);put(vfiles,docPart,ser(view));put(vfiles,stylesPath,ser(vs));
   // headers and footers: which part is shown (first-page header when the document has one), and its page-number fields
   const sect0=kids(body,'sectPr').pop()||null;const titlePg=!!kid(sect0,'titlePg');const hf={},hfAll=[];const drl=relsOf(files,docPart);
   for(const kind of ['header','footer']){
@@ -2044,6 +2058,27 @@ function patchSect(sect){
   let mg=kid(sect,'pgMar');if(!mg){mg=setChild(sect,wNew(d,'pgMar',{header:708,footer:708,gutter:0}),SECT_ORDER);}
   for(const k of ['top','right','bottom','left'])wSet(mg,k,pg[k]);
 }
+/* 6.10.13: שדות מאוזנים: כשסוף השדה של תוכן עניינים ישב בפסקה רגילה אחריו (או ההתחלה לפניו), עדכון או הסרה השאירו
+   end בלי begin (או begin בלי end) והקובץ נפגם. סוף יתום נמחק; התחלה יתומה נמחקת עם ההוראה וה-separate שלה (התוצאה נשארת טקסט) */
+function balanceFields(head,bodyXml,clean){
+  let depth=0,bad=false;
+  for(const m of bodyXml.matchAll(/fldCharType="(begin|end)"/g)){depth+=m[1]==='begin'?1:-1;if(depth<0){bad=true;break;}}
+  if(!bad&&!depth)return bodyXml;
+  let d;try{d=parseXml(head+'<w:body>'+bodyXml+'</w:body></w:document>');}catch(_){return bodyXml;}
+  const body=d.getElementsByTagNameNS(W,'body')[0];if(!body)return bodyXml;
+  const runOf=n=>{for(let p=n.parentNode;p&&p!==body;p=p.parentNode)if(p.namespaceURI===W&&p.localName==='r')return p;return null;};
+  const drop=new Set(),stack=[];
+  for(const n of body.getElementsByTagNameNS(W,'*')){
+    if(n.localName==='fldChar'){const t=wAttr(n,'fldCharType');
+      if(t==='begin')stack.push({runs:[runOf(n)]});
+      else if(t==='separate'){if(stack.length)stack[stack.length-1].runs.push(runOf(n));}
+      else if(t==='end'){if(stack.length)stack.pop();else drop.add(runOf(n));}}
+    else if(n.localName==='instrText'&&stack.length)stack[stack.length-1].runs.push(runOf(n));
+  }
+  for(const f of stack)f.runs.forEach(r=>drop.add(r));
+  for(const r of drop)if(r&&r.parentNode)r.parentNode.removeChild(r);
+  return [...body.childNodes].map(n=>clean(ser(n))).join('');
+}
 async function buildDocx(){
   if(E.hf)exitHF(true);
   if(E.snapT)snap();
@@ -2054,9 +2089,11 @@ async function buildDocx(){
   if(rootTag){let t=rootTag[0];for(const [p,u] of [['w',W],['r',NS.r],['wp',NS.wp]])if(!new RegExp(`xmlns:${p}=`).test(t))t=t.replace(/>$/,` xmlns:${p}="${u}">`).replace(/\/>$/,'>');head=head.replace(rootTag[0],t);}
   const decl=new Map();for(const m of (head.match(/<w:document\b[^>]*>/)||[''])[0].matchAll(/xmlns:(\w+)="([^"]+)"/g))decl.set(m[1],m[2]);
   const clean=s=>s.replace(/ xmlns:(\w+)="([^"]+)"/g,(m,p,u)=>decl.get(p)===u?'':m);
-  const numMax=Math.max(0,...[...(txt(files,'word/numbering.xml')||'').matchAll(/<w:num\b[^>]*w:numId="(\d+)"/g)].map(m=>+m[1]));
+  const numP=st.num.path||'word/numbering.xml';
+  const numMax=Math.max(0,...[...(txt(files,numP)||'').matchAll(/<w:num\b[^>]*w:numId="(\d+)"/g)].map(m=>+m[1]));
   const ctx={files,used:new Set(),last:new Map(),imgs:new Map(),props:new Map(),atomUsed:new Set(),lost:0,clean,
-    nextDocPr:Math.max(0,...[...st.docStr.matchAll(/<wp:docPr\b[^>]*\bid="(\d+)"/g)].map(m=>+m[1]))+1,
+    /* 6.10.13: המספר הבא של docPr מעל המספרים בכל החלקים (גוף, כותרות, הערות), לא רק בגוף, כדי שלא יהיו כפולים */
+    nextDocPr:Math.max(0,...[...files].filter(([p])=>/^word\/.*\.xml$/.test(p)).flatMap(([p,b])=>[...dec.decode(b).matchAll(/<\w+:docPr\b[^>]*\bid="(\d+)"/g)].map(m=>+m[1])))+1,
     numMax,extra:[],decUsed:false,curDec:null,
     rel:(type,target,mode)=>addRel(files,st.docPart,type,target,mode),
     newDec(){const id=++this.numMax;this.extra.push(`<w:num w:numId="${id}"><w:abstractNumId w:val="${st.num.decAbs}"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>`);return id;}};
@@ -2068,11 +2105,12 @@ async function buildDocx(){
   const liveNow=[...E.cm.values()].filter(c=>cmLive(c)).map(c=>c.id).sort().join(',');
   if(E.cmDirty||liveNow!==E.cmOrigLive)cmXml(files,st.docPart);
   if(!bodyXml)bodyXml=`<w:p><w:pPr>${st.heb?'<w:bidi/>':''}</w:pPr></w:p>`;
+  bodyXml=balanceFields(head,bodyXml,clean);
   let sect=st.sect?st.sect.cloneNode(true):parseXml(`<w:sectPr xmlns:w="${W}"><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>`).documentElement;
   if(E.pageDirty)patchSect(sect);
   for(const r of newRefs.reverse()){const e=sect.ownerDocument.createElementNS(W,`w:${r.kind}Reference`);wSet(e,'type',r.type);e.setAttributeNS(NS.r,'r:id',r.rid);sect.insertBefore(e,sect.firstChild);}
   put(files,st.docPart,head+'<w:body>'+bodyXml+clean(ser(sect))+'</w:body></w:document>');
-  if(ctx.extra.length){const n=txt(files,'word/numbering.xml');put(files,'word/numbering.xml',numIns(n,ctx.extra.join('')));}
+  if(ctx.extra.length){const n=txt(files,numP);put(files,numP,numIns(n,ctx.extra.join('')));}
   const z=new JSZip();for(const [p,b] of files)z.file(p,b);
   const bytes=await z.generateAsync({type:'uint8array',compression:'DEFLATE',compressionOptions:{level:6}});
   return{bytes,lost:ctx.lost,loss:ctx.loss};
@@ -2145,7 +2183,8 @@ async function hfXml(k,files,docPart,st,mctx){
   const decl=new Map();for(const m of root.matchAll(/xmlns:(\w+)="([^"]+)"/g))decl.set(m[1],m[2]);
   const clean=x=>x.replace(/ xmlns:(\w+)="([^"]+)"/g,(m,p2,u)=>decl.get(p2)===u?'':m);
   const hctx={files,used:new Set(),last:new Map(),imgs:new Map(),props:new Map(),atomUsed:new Set(),lost:0,clean,numMax:0,extra:[],decUsed:false,
-    nextDocPr:5000+(k==='footer'?500:0),rel:(type,target,mode)=>addRel(files,path,type,target,mode),newDec(){return E.st.num.decimal;}};
+    /* 6.10.13: ממשיכים מהמונה של המסמך (קודם 5000 קבוע, ומספרים כפולים בין החלקים היו אפשריים) */
+    get nextDocPr(){return mctx?mctx.nextDocPr:(this._d||(this._d=5000));},set nextDocPr(v){if(mctx)mctx.nextDocPr=v;else this._d=v;},rel:(type,target,mode)=>addRel(files,path,type,target,mode),newDec(){return E.st.num.decimal;}};
   // 6.10.7: מה שלא נשמר בכותרת נספר יחד עם גוף המסמך, להודעת השמירה
   if(mctx)hctx.loss=mctx.loss||(mctx.loss={n:0,k:new Set()});
   if(el)for(const img of el.querySelectorAll('img'))if(!img.closest('[data-atom]'))hctx.imgs.set(img,await imgBytes(img));

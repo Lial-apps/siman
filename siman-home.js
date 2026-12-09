@@ -215,6 +215,9 @@ addEventListener('resize', closeNewMenu);
 // Alt+N in an editor: the menu (Ctrl+N belongs to the browser: it opens a new window and cannot be taken)
 addEventListener('keydown', e => {
   if (!(e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyN'))) return;
+  /* 6.10.13: במק Option+N הוא מקש להקלדת ñ/ã: בתוך טקסט שמקלידים לא לוקחים אותו */
+  const tg = e.target;
+  if (/Mac|iPhone|iPad/.test(navigator.platform || '') && tg && (tg.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName))) return;
   const b = document.querySelector('.sh-ednew'); if (!b || !b.offsetParent) return;
   e.preventDefault(); openNewMenu(b);
 }, true);

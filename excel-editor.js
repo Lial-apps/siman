@@ -288,6 +288,14 @@ function moveFormula(f,dr,dc){
     if(A.r>1048575||A.c>16383||(B&&(B.r>1048575||B.c>16383)))return null;/* 6.10.12: גם מעבר לסוף הגיליון הוא ‎#REF!‎ */
     return[A,B];});
 }
+/* 6.10.13: גזירה לגיליון אחר: הפניה בלי שם גיליון מקבלת את שם גיליון המקור; הפניה לתוך הטווח שנגזר זזה איתו (כמו Excel) */
+function cutRefs(f,src,sel,dr,dc){
+  const p=sheetRef(src)+'!',inB=(r,c)=>r>=sel.r1&&r<=sel.r2&&c>=sel.c1&&c<=sel.c2;
+  return String(f).split(/("(?:[^"]|"")*")/).map((part,i)=>i%2?part:part.replace(REF_RE,(m,sh,ac,col,ar,row,ac2,col2,ar2,row2)=>{
+    if(sh)return m;const r=+row-1,c=colIdx(col),r2=col2?+row2-1:r,c2=col2?colIdx(col2):c;
+    if(!inB(r,c)||!inB(r2,c2))return p+m;const w=(a,cc,b,rr)=>a+colName(cc+dc)+b+(rr+dr+1);
+    return w(ac,c,ar,r)+(col2?':'+w(ac2,c2,ar2,r2):'');}).replace(LINE_RE,(m,sh)=>sh?m:p+m)).join('');
+}
 // rows/columns inserted (n>0) or deleted (n<0) at index `at` of sheet `name`
 function shiftFormula(f,name,own,axis,at,n){
   return mapRefs(f,(a,b)=>{
@@ -840,7 +848,7 @@ const CSS=`
 #xed .xe-grid td.et::after,#xed .xe-grid td.eb::after,#xed .xe-grid td.es::after,#xed .xe-grid td.ee::after{content:"";position:absolute;inset:-1px;pointer-events:none;z-index:2;border:0 solid #217346}
 #xed .xe-grid td.et::after{border-top-width:2px}#xed .xe-grid td.eb::after{border-bottom-width:2px}#xed .xe-grid td.es::after{border-inline-start-width:2px}#xed .xe-grid td.ee::after{border-inline-end-width:2px}
 #xed .xe-grid td.xact{outline:2px solid var(--xg);outline-offset:-2px;z-index:1}
-#xed .xe-grid tr.sp td{border:0;padding:0;height:auto}
+#xed .xe-grid tr.sp td,#xed .xe-grid td.xsp{border:0;padding:0;height:auto}
 #xed .xe-edit{position:absolute;z-index:5;margin:0;border:2px solid var(--xg);padding:1px 3px;font:11pt Arial,sans-serif;resize:none;overflow:hidden;background:#fff;box-sizing:border-box;outline:none;-webkit-user-select:text;user-select:text;white-space:pre}
 #xed .xe-bottom{display:flex;align-items:center;gap:10px;padding:2px 8px;background:#F7F8FB;border-top:1px solid var(--xl);min-height:32px;font-size:12px;color:var(--xmu)}
 #xed .xe-sheets{display:flex;gap:2px;overflow-x:auto;max-width:60vw}
@@ -953,7 +961,7 @@ function rowsHtml(sh,g,ra,rb,vis,o){
     h+=`<tr style="height:${rh}px"${fzr?` class="fzr${r===o.fr-1?' fzlast':''}"`:''}>`;
     if(o.lead){const hb=r>0&&!rowPx(sh,r-1),fl=o.F&&o.F.cols.size&&r>o.F.r1&&r<=o.F.r2;
       h+=`<th data-row="${r}"${hb||fl?` class="${hb?'hb':''}${fl?' fr':''}"`:''}${fzr?` style="${tops}z-index:4"`:''}>${r+1}<i class="rzr" data-rzr="${r}"></i></th>`;}
-    for(const c of vis){
+    for(const c of vis){if(c===o.spA)h+=`<td class="xsp"></td>`;/* 6.10.13: מרווח עמודות שלא צוירו */
       const cv=covered.get(key(r,c));if(cv===true)continue;
       let span='',mr=r,mc=c,lastC=c;
       if(cv){mr=cv.r1;mc=cv.c1;lastC=cv.c2;let rs=0;for(let x=Math.max(cv.r1,ra);x<=Math.min(cv.r2,rb);x++)if(rowPx(sh,x))rs++;const cs=vis.filter(x=>x>=cv.c1&&x<=cv.c2).length;span=`${rs>1?` rowspan="${rs}"`:''}${cs>1?` colspan="${cs}"`:''}`;}
@@ -974,7 +982,7 @@ function rowsHtml(sh,g,ra,rb,vis,o){
       if(cfc&&!cls.includes('v'))cls.push('v');
       h+=`<td${da}${span}${cls.length?` class="${cls.join(' ')}"`:''} style="${css.td}${st}${cfc}"><div dir="${ds.num?'ltr':'auto'}" style="text-align:${al};${pad}">${escH(ds.t)}</div>${fb}</td>`;
     }
-    h+='</tr>';
+    if(o.spB)h+='<td class="xsp"></td>';h+='</tr>';
   }
   return h;
 }
@@ -1005,17 +1013,25 @@ function render(){
   let lo=fr,hi=g.rows;while(lo<hi){const m=(lo+hi)>>1;if(g.top[m+1]<=pos)lo=m+1;else hi=m;}const r0=Math.max(fr,lo-8);
   let r1=r0;const vh=wrap.clientHeight/z;while(r1<g.rows&&g.top[r1]<pos+vh+200)r1++;r1=Math.min(g.rows-1,r1+8);
   X.win={r0,r1};
-  const vis=[];for(let c=0;c<g.cols;c++)if(g.cw[c]>4||!(sh.cols.get(c)||{}).hidden)vis.push(c);
+  /* 6.10.13: בגיליון רחב (תא ב-XFD) מציירים רק את העמודות שבתצוגה, ומרווח ריק במקום השאר, כמו בשורות */
+  let wc0=0,wc1=g.cols-1,spA=0,spB=0;
+  if(g.cols>256){const L=new Float64Array(g.cols+1);for(let c=0;c<g.cols;c++)L[c+1]=L[c]+g.cw[c];
+    const fcc=Math.min(fc,g.cols),px=Math.abs(wrap.scrollLeft)/z+L[fcc],vw=wrap.clientWidth/z;
+    wc0=fcc;while(wc0<g.cols-1&&L[wc0+1]<px-300)wc0++;wc1=wc0;while(wc1<g.cols-1&&L[wc1]<px+vw+300)wc1++;
+    for(const m of sh.merges)if(m.c1<wc0&&m.c2>=wc0&&m.c1>=fcc)wc0=m.c1;
+    spA=L[wc0]-L[fcc];spB=L[g.cols]-L[wc1+1];}
+  const vis=[];for(let c=0;c<g.cols;c++){if(c>=fc&&c<wc0){c=wc0-1;continue;}if(c>wc1)break;if(g.cw[c]>4||!(sh.cols.get(c)||{}).hidden)vis.push(c);}
   const left=new Map();let acc=0;for(const c of vis){if(c>=fc)break;left.set(c,acc);acc+=g.cw[c];}
   const brk=sh.breaks?pageBreaks(sh):null;X.brk=brk;
-  const o={lead,headH,left,fc,fr,brk,F:filterOf(sh),cf:cfRules(sh).length>0};
-  let h=`<colgroup>${lead?'<col style="width:46px">':''}${vis.map(c=>`<col style="width:${g.cw[c]}px">`).join('')}</colgroup>`;
-  if(lead)h+=`<thead><tr><th class="corner" data-all="1"></th>${vis.map(c=>`<th data-col="${c}"${c>0&&!colPx(sh,c-1)?' class="hb"':''}${c<fc?` style="inset-inline-start:${lead+left.get(c)}px;z-index:5"`:''}>${colName(c)}<i class="rz" data-rz="${c}"></i></th>`).join('')}</tr></thead>`;
+  const o={lead,headH,left,fc,fr,brk,F:filterOf(sh),cf:cfRules(sh).length>0,spA:spA>0?vis.find(c=>c>=wc0)??-1:-1,spB:spB>0};
+  const spN=(spA>0)+(spB>0),colSp=(w,t)=>`<${t==='col'?'col':t} style="width:${w}px"${t==='col'?'':' class="xsp"'}>${t==='col'?'':`</${t}>`}`;
+  let h=`<colgroup>${lead?'<col style="width:46px">':''}${vis.map(c=>`${c===o.spA?colSp(spA,'col'):''}<col style="width:${g.cw[c]}px">`).join('')}${spB>0?colSp(spB,'col'):''}</colgroup>`;
+  if(lead)h+=`<thead><tr><th class="corner" data-all="1"></th>${vis.map(c=>`${c===o.spA?colSp(spA,'th'):''}<th data-col="${c}"${c>0&&!colPx(sh,c-1)?' class="hb"':''}${c<fc?` style="inset-inline-start:${lead+left.get(c)}px;z-index:5"`:''}>${colName(c)}<i class="rz" data-rz="${c}"></i></th>`).join('')}${spB>0?colSp(spB,'th'):''}</tr></thead>`;
   h+='<tbody>';
   if(fr)h+=rowsHtml(sh,g,0,fr-1,vis,o);
-  const gap=g.top[r0]-g.top[fr];if(gap>0)h+=`<tr class="sp"><td colspan="${vis.length+1}" style="height:${gap}px"></td></tr>`;
+  const gap=g.top[r0]-g.top[fr];if(gap>0)h+=`<tr class="sp"><td colspan="${vis.length+1+spN}" style="height:${gap}px"></td></tr>`;
   h+=rowsHtml(sh,g,r0,r1,vis,o);
-  const rest=g.top[g.rows]-g.top[r1+1];if(rest>0)h+=`<tr class="sp"><td colspan="${vis.length+1}" style="height:${rest}px"></td></tr>`;
+  const rest=g.top[g.rows]-g.top[r1+1];if(rest>0)h+=`<tr class="sp"><td colspan="${vis.length+1+spN}" style="height:${rest}px"></td></tr>`;
   h+='</tbody>';
   const grid=q('xeGrid');grid.innerHTML=h;grid.style.direction=sh.rtl?'rtl':'ltr';
   // 6.6.3: the scrolling area takes the sheet's direction too: a left-to-right sheet opened scrolled to its far end, with column A off screen (on a phone, columns M-Q showed)
@@ -1061,7 +1077,10 @@ function scrollToCell(r,c){
   const head=((sh.headings!==false?22:0)+g.top[Math.min(fr,g.rows)])*z;
   if(r>=fr){const y=(g.top[r]-g.top[Math.min(fr,g.rows)])*z,h=(g.top[r+1]-g.top[r])*z;
     if(y<wrap.scrollTop)wrap.scrollTop=y;else if(y+h+head>wrap.scrollTop+wrap.clientHeight)wrap.scrollTop=y+h+head-wrap.clientHeight+4;}
-  render();const td=c>=fc?tdOf(r,c):null;if(td){const tr=td.getBoundingClientRect(),wr=wrap.getBoundingClientRect();
+  render();let td=c>=fc?tdOf(r,c):null;
+  /* 6.10.13: עמודה רחוקה שלא צוירה: גוללים אליה לפי הרוחבים ומציירים שוב */
+  if(!td&&c>=fc&&c<g.cols&&g.cols>256){let x=0;for(let i=fc;i<c;i++)x+=g.cw[i];wrap.scrollLeft=(sh.rtl?-x:x)*z;render();td=tdOf(r,c);}
+  if(td){const tr=td.getBoundingClientRect(),wr=wrap.getBoundingClientRect();
     let lead=(sh.headings!==false?46:0)*z;for(let x=0;x<fc;x++)lead+=colPx(sh,x)*z;
     if(sh.rtl){if(tr.right>wr.right-lead)wrap.scrollLeft+=tr.right-(wr.right-lead);else if(tr.left<wr.left)wrap.scrollLeft-=wr.left-tr.left+(wrap.offsetWidth-wrap.clientWidth);}
     else{if(tr.left<wr.left+lead)wrap.scrollLeft-=wr.left+lead-tr.left;else if(tr.right>wr.right)wrap.scrollLeft+=tr.right-wr.right+(wrap.offsetWidth-wrap.clientWidth);}}
@@ -1425,7 +1444,7 @@ function doPaste(text){
       if(cl.cut)for(const c of cl.cells){const k=key(c.r,c.c);if(src.cells.get(k)){src.cells.delete(k);}src.dirty=true;}
       for(let r=cl.sel.r1;r<=cl.sel.r2;r++)for(let c=cl.sel.c1;c<=cl.sel.c2;c++)if(r+dr<=1048575&&c+dc<=16383)sh.cells.delete(key(r+dr,c+dc));
       for(const c0_ of cl.cells){const n=cloneCell(c0_);n.r+=dr;n.c+=dc;if(n.r>1048575||n.c>16383)continue;/* 6.10.12: לא מחוץ לגיליון */n.mod=true;delete n.el;delete n.sidx;
-        if(n.f&&!cl.cut)n.f=moveFormula(n.f,dr,dc);moveArr(n,dr,dc);if(n.array)X.formulaTouched=true;/* 6.10.11: נוסחת מערך לא מחושבת כאן: Excel יחשב אותה בפתיחה */sh.cells.set(key(n.r,n.c),n);sh.maxR=Math.max(sh.maxR,n.r);sh.maxC=Math.max(sh.maxC,n.c);}
+        if(n.f&&!cl.cut)n.f=moveFormula(n.f,dr,dc);else if(n.f&&src!==sh){n.f=cutRefs(n.f,src.name,cl.sel,dr,dc);delete n.ast;}/* 6.10.13 */moveArr(n,dr,dc);if(n.array)X.formulaTouched=true;/* 6.10.11: נוסחת מערך לא מחושבת כאן: Excel יחשב אותה בפתיחה */sh.cells.set(key(n.r,n.c),n);sh.maxR=Math.max(sh.maxR,n.r);sh.maxC=Math.max(sh.maxC,n.c);}
       for(const m of cl.merges){const nm={r1:m.r1+dr,r2:m.r2+dr,c1:m.c1+dc,c2:m.c2+dc};if(nm.r2>1048575||nm.c2>16383)continue;sh.merges=sh.merges.filter(x=>!(x.r2>=nm.r1&&x.r1<=nm.r2&&x.c2>=nm.c1&&x.c1<=nm.c2));sh.merges.push(nm);}
       if(cl.cut&&src!==sh)src.merges=src.merges.filter(m=>!cl.merges.some(x=>x.r1===m.r1&&x.c1===m.c1));
     },cl.si!==X.si);
@@ -1594,7 +1613,7 @@ function switchSheet(i){commitEdit();X.si=i;X.chartSel=null;X.more=[];X.sel={r1:
 function addSheet(){
   // 6.10.9: גיליון חדש משנה את קובצי החוברת מחוץ להיסטוריה: העותקים הישנים לא יחזרו עליו, ו"בצע שוב" שאחריו נמחק
   dropExt();X.hist.splice(X.hi+1);
-  const st=X.st;let n=st.sheets.length+1;const base=st.heb?'גיליון':'Sheet';while(st.sheets.some(s=>s.name===base+n))n++;
+  const st=X.st;let n=st.sheets.length+1;const base=st.heb?'גיליון':'Sheet';while(st.sheets.some(s=>String(s.name).toLowerCase()===(base+n).toLowerCase()))n++;/* 6.10.13: Excel לא מבחין בין sheet1 ל-Sheet1 */
   let k=1;while(st.files.has(`xl/worksheets/sheet${k}.xml`))k++;const path=`xl/worksheets/sheet${k}.xml`;
   put(st.files,path,XML_HEAD+`<worksheet xmlns="${S}" xmlns:r="${NS.r}"><sheetViews><sheetView ${st.heb?'rightToLeft="1" ':''}workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/><sheetData/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>`);
   ctOverride(st.files,path,OX+'spreadsheetml.worksheet+xml');
@@ -1734,7 +1753,7 @@ function wire(){
   fx.addEventListener('focus',()=>{if(!X.editing)X.editing={r:X.act.r,c:X.act.c,typed:false,orig:rawText(cellAt(cur(),X.act.r,X.act.c)),fx:true};});
   fx.addEventListener('input',()=>{const e2=q('xeEdit');if(!e2.hidden)e2.value=fx.value;fnSuggest(fx);});
   fx.addEventListener('keydown',e=>{if(fnKey(e))return;if(e.key==='F4'){e.preventDefault();cycleRef(fx);const e2=q('xeEdit');if(!e2.hidden)e2.value=fx.value;return;}if(e.key==='Enter'){e.preventDefault();const e2=q('xeEdit');e2.hidden=true;commitEdit([1,0]);}else if(e.key==='Escape'){e.preventDefault();fx.value=X.editing?X.editing.orig:'';cancelEdit();}});
-  fx.addEventListener('blur',()=>{if(X&&X.editing&&X.editing.fx&&q('xeEdit').hidden){const v=fx.value;const ed2=X.editing;X.editing=null;if(v!==ed2.orig)setInput(ed2.r,ed2.c,v);}});
+  fx.addEventListener('blur',()=>{if(X&&X.editing&&X.editing.fx&&q('xeEdit').hidden){const v=fx.value;const ed2=X.editing;X.editing=null;if(v!==ed2.orig){/* 6.10.13: אותה בדיקת אימות נתונים כמו בהקלדה בתא */const d=dvAt(cur(),ed2.r,ed2.c);if(d&&d.showErr&&v!==''&&v[0]!=='='&&!dvCheck(d,v))dvFail(d,ed2,v);else setInput(ed2.r,ed2.c,v);}}});
   const ref=q('xeRef');ref.addEventListener('keydown',e=>{if(e.key!=='Enter')return;e.preventDefault();const g=parseRange(ref.value.replace(/\s/g,''));
     if(!g){hint('כתובת לא תקינה, למשל B7 או A1:C5');return;}select(g.r1,g.c1);if(g.r2>g.r1||g.c2>g.c1){X.sel=g;paintSel();}wrap.focus();});
   ref.addEventListener('focus',()=>ref.select());
@@ -1993,7 +2012,7 @@ function dxfList(){
   const st=X.st.st;if(st.dxfs)return st.dxfs;
   const out=[];for(const d of kids(kid(st.root,'dxfs'),'dxf')){
     const f=kid(d,'font'),fl=kid(d,'fill');const pf=fl&&kid(fl,'patternFill');const o={};
-    if(f){const c=kid(f,'color');if(c)o.color=colorOf(c,st.theme,null);if(kid(f,'b'))o.b=onv(kid(f,'b'));if(kid(f,'i'))o.i=onv(kid(f,'i'));if(kid(f,'strike'))o.strike=onv(kid(f,'strike'));if(kid(f,'u'))o.u=true;}
+    if(f){const c=kid(f,'color');if(c)o.color=colorOf(c,st.theme,null);if(kid(f,'b'))o.b=onv(kid(f,'b'));if(kid(f,'i'))o.i=onv(kid(f,'i'));if(kid(f,'strike'))o.strike=onv(kid(f,'strike'));if(kid(f,'u'))o.u=kid(f,'u').getAttribute('val')!=='none';/* 6.10.13: u val=none - בלי קו תחתי */}
     if(pf){const bg=kid(pf,'bgColor')||kid(pf,'fgColor');if(bg)o.bg=colorOf(bg,st.theme,null);}
     const bd=kid(d,'border');if(bd&&kids(bd).some(e=>e.getAttribute('style')))o.bd=colorOf((bd.getElementsByTagNameNS(S,'color')[0])||null,st.theme,'000000');
     out.push(o);}
@@ -2316,6 +2335,10 @@ function reapplyFilter(){const sh=cur();if(!filterOf(sh))return;change(()=>apply
 /* ------------------------------------------------------------ remove duplicates */
 function removeDups(){
   const sh=cur();const g=region();if(g.r2<=g.r1)return hint('סמנו את הטבלה');
+  /* 6.10.13: תאים ממוזגים ונוסחאות מערך לא זזים נכון בשורות - מסרבים, כמו Excel */
+  const hit=x=>x&&x.r2>=g.r1&&x.r1<=g.r2&&x.c2>=g.c1&&x.c1<=g.c2;
+  if(sh.merges.some(hit))return hint('לא ניתן להסיר כפילויות בטווח שיש בו תאים ממוזגים');
+  for(const x of sh.cells.values())if(x.array&&hit(parseRange(x.array)||{r1:x.r,c1:x.c,r2:x.r,c2:x.c}))return hint('לא ניתן להסיר כפילויות בטווח שיש בו נוסחת מערך');
   const h0=[];for(let c=g.c1;c<=g.c2;c++){const x=cellAt(sh,g.r1,c);h0.push(x&&typeof x.v==='string'?x.v:'');}
   const hasHead=h0.every(Boolean);
   dialog(`<h3>הסרת כפילויות</h3><p style="margin:2px 0 8px;color:#5D6982;font-size:13px">בטווח ${rangeStr(g)}. שורה נחשבת כפולה כשכל העמודות שמסומנות זהות.</p>
@@ -2329,9 +2352,11 @@ function removeDups(){
     for(let r=r0;r<=g.r2;r++){const k=JSON.stringify(cols.map(c=>display(X.si,cellAt(sh,r,c),r,c).t.toLowerCase()));if(seen.has(k)){gone++;continue;}seen.add(k);keep.push(r);}
     if(!gone)return hint('לא נמצאו כפילויות');
     change(()=>{const rows=keep.map(r=>{const cells=[];for(let c=g.c1;c<=g.c2;c++){const x=cellAt(sh,r,c);if(x)cells.push(x);}return{r,cells};});
+      /* 6.10.13: השורות שהתפנו בסוף - כמו ניקוי תא: העיצוב שהיה שם נשאר, התוכן יוצא */
+      const fs=new Map();for(let r=r0+rows.length;r<=g.r2;r++)for(let c=g.c1;c<=g.c2;c++){const x=cellAt(sh,r,c);if(x&&x.s)fs.set(key(r,c),x.s);}
       for(let r=r0;r<=g.r2;r++)for(let c=g.c1;c<=g.c2;c++)sh.cells.delete(key(r,c));
       rows.forEach((row,i)=>{const nr=r0+i;for(const x of row.cells){if(x.f&&nr!==x.r){x.f=moveFormula(x.f,nr-x.r,0);delete x.ast;}x.r=nr;x.mod=true;sh.cells.set(key(nr,x.c),x);}});
-      for(let r=r0+rows.length;r<=g.r2;r++)for(let c=g.c1;c<=g.c2;c++){const old={r,c,s:0,t:'n',v:null,f:null,mod:true};sh.cells.set(key(r,c),old);}
+      for(let r=r0+rows.length;r<=g.r2;r++)for(let c=g.c1;c<=g.c2;c++){const s=fs.get(key(r,c));if(s)sh.cells.set(key(r,c),{r,c,s,t:'n',v:null,f:null,mod:true});}
     });
     ask('הסרת כפילויות',`הוסרו ${gone} שורות כפולות. נשארו ${keep.length} שורות ייחודיות.`,[{v:'ok',l:'אישור',cls:'pri'}]);};
 }
@@ -2613,7 +2638,7 @@ function paintPics(){
     return sh.rtl?tb.right-colX(c)-off*z:tb.left+colX(c)+off*z;};
   const cellY=(r,off)=>tb.top+((g.top[r]||0)-(g.top[ar]||0)+off)*z;
   let h='';
-  for(const p of sh.pics){
+  for(const p of sh.pics||[]){/* 6.10.13: גיליון חדש בלי תמונות (pics לא הוגדר) - תרשים ראשון בו נפל */
     let x,y,w=p.w,hh=p.h;
     if(p.from){x=cellX(p.from.c,p.from.co);y=cellY(p.from.r,p.from.ro);
       if((!w||!hh)&&p.to){const x2=cellX(p.to.c,p.to.co),y2=cellY(p.to.r,p.to.ro);w=Math.abs(x2-x)/z;hh=Math.abs(y2-y)/z;}}
@@ -2668,7 +2693,7 @@ function cellOfPx(sh,g,x,y){
 // the cells a chart reference points to, as {v, w}: the value and the text shown in the cell. Hidden rows are left out, like in Excel
 function chartCells(f){
   const R=XL_CHARTS.splitRef(f);if(!R)return null;
-  const si=X.st.sheets.findIndex(s=>s.name===R.sheet);if(si<0)return null;
+  const si=X.st.sheets.findIndex(s=>String(s.name).toLowerCase()===String(R.sheet).toLowerCase());/* 6.10.13: שם גיליון בלי תלות באותיות גדולות, כמו Excel */if(si<0)return null;
   if((R.r2-R.r1+1)*(R.c2-R.c1+1)>20000)return null;
   const sh=X.st.sheets[si],out=[],line=R.r1===R.r2||R.c1===R.c2;
   for(let r=R.r1;r<=R.r2;r++)for(let c=R.c1;c<=R.c2;c++){
@@ -2854,9 +2879,9 @@ function chartDialog(idx){
       // next to the data, like Excel: a column after the table, about 480 × 288 pixels
       // after the last filled column of these rows, and below any chart that is already there
       const g2=geo(sh),src=g;let endC=src.c2;for(const cl of sh.cells.values())if(cl.r>=src.r1&&cl.r<=src.r2&&cl.c>endC&&(cl.v!==null&&cl.v!==''||cl.f))endC=cl.c;
-      const from={c:endC+2,co:0,r:src.r1,ro:0};let p=pxOfCell(sh,g2,from),to=cellOfPx(sh,g2,p.x+480,p.y+288);
+      const from={c:Math.min(endC+2,16375),co:0,r:src.r1,ro:0};/* 6.10.13: לא אחרי XFD - מקום לתרשים ברוחב כ-8 עמודות */let p=pxOfCell(sh,g2,from),to=cellOfPx(sh,g2,p.x+480,p.y+288);
       for(let k=0;k<20;k++){const hit=sh.charts.find(o2=>!o2.del&&o2.from&&o2.to&&!(o2.to.c<from.c||o2.from.c>to.c||o2.to.r<from.r||o2.from.r>to.r));if(!hit)break;
-        from.r=hit.to.r+2;p=pxOfCell(sh,g2,from);to=cellOfPx(sh,g2,p.x+480,p.y+288);}
+        from.r=Math.min(hit.to.r+2,1048560);p=pxOfCell(sh,g2,from);to=cellOfPx(sh,g2,p.x+480,p.y+288);}
       sh.charts.push({isNew:true,model:m,from,to,name:'תרשים '+(sh.charts.length+1)});X.chartSel=sh.charts.length-1;
       setTimeout(()=>{if(!X)return;scrollToCell(from.r,Math.min(to.c,from.c+5));paintPics();},30);
     }

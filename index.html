@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.12">סימן</b><span class="ver">6.10.12</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.13">סימן</b><span class="ver">6.10.13</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -1880,7 +1880,8 @@ async function openFile(file,handle){
     const bytes=new Uint8Array(await file.arrayBuffer());
     const doc=await pdfjs.getDocument({data:bytes.slice(),isEvalSupported:false}).promise;
     if(S.doc)S.doc.destroy();
-    Object.assign(S,{bytes,name:file.name,doc,anns:[],hist:[],redo:[],nextId:1,handle:handle||null});pickAnn(null);
+    /* 6.10.13: lastText/lastEdit מאופסים: המספרים מתחילים שוב מ-1, והמחוון שינה תיבה בקובץ החדש עם אותו מספר */
+    Object.assign(S,{bytes,name:file.name,doc,anns:[],hist:[],redo:[],nextId:1,handle:handle||null,lastText:null,lastEdit:null});pickAnn(null);
     S.office=S.pendingOffice||null;S.pendingOffice=null;
     setDirty(false);
     $('fname').textContent=dispName(S.office?S.office.name:file.name);
@@ -2144,7 +2145,8 @@ function editEl(P,a){
   e.addEventListener('focus',()=>{before=histStr();S.lastEdit=a.id;syncFontUI();});
   e.addEventListener('input',()=>{a.text=e.innerText.replace(/\n$/,'');setDirty(true);});
   e.addEventListener('keydown',ev=>{if(ev.key==='Escape'){ev.preventDefault();e.blur();}});
-  e.addEventListener('blur',()=>{const now=histStr();if(before&&before!==now){S.hist.push(before);S.redo=[];}});
+  /* 6.10.13: טשטוש של תיבה ש"בטל" כבר הסיר (S.anns הוחלף) לא נכנס להיסטוריה ולא מוחק את "בצע שוב" */
+  e.addEventListener('blur',()=>{if(!S.anns.includes(a))return;const now=histStr();if(before&&before!==now){S.hist.push(before);S.redo=[];}});
   w.addEventListener('pointerdown',ev=>{if(ev.target===w&&S.tool!=='eraser'){ev.preventDefault();e.focus();}});
   const drag=(el,mode)=>el.addEventListener('pointerdown',ev=>{
     if(S.tool==='eraser')return;ev.preventDefault();ev.stopPropagation();el.setPointerCapture(ev.pointerId);snapshot();
@@ -2280,11 +2282,18 @@ function textEl(P,a){
   tx.addEventListener('focus',()=>{pickAnn(null);before=histStr();S.lastText=a.id;syncFontUI();if(S.tool==='text'||S.tool==='select'){S.color.text=a.color;}});
   tx.addEventListener('input',()=>{a.text=tx.innerText.replace(/\n$/,'');setDirty(true);});
   tx.addEventListener('blur',()=>{
+    /* 6.10.13: התיבה הוסרה ב"בטל" (S.anns הוחלף): לא לדחוף את before ולא לרוקן את "בצע שוב" */
+    if(!S.anns.includes(a))return;
     if(!a.text.trim()){const k=S.anns.indexOf(a);if(k>=0){S.anns.splice(k,1);w.remove();}return;}
     if(before&&before!==histStr()){S.hist.push(before);S.redo=[];}
+    before=null; /* 6.10.13: מחוץ לפוקוס אין "before" ישן */
   });
   tx.addEventListener('keydown',e=>{if(e.key==='Escape')tx.blur();});
   new ResizeObserver(()=>{if(tx.offsetWidth)a.w=tx.offsetWidth/S.zoom;}).observe(tx);
+  /* 6.10.13: שינוי רוחב ידני (ידית ה-resize) נכנס להיסטוריה, צעד אחד לכל גרירה */
+  tx.addEventListener('pointerdown',()=>{const rsB=histStr(),rsW=a.w;
+    addEventListener('pointerup',()=>{const nw=tx.offsetWidth/S.zoom;if(!tx.offsetWidth||Math.abs(nw-rsW)<.5||!S.anns.includes(a))return;
+      a.w=nw;if(before&&before!==rsB)S.hist.push(before);S.hist.push(rsB);if(S.hist.length>200)S.hist.shift();S.redo=[];setDirty(true);if(before)before=histStr();},{once:true});});
   // drag
   grip.addEventListener('pointerdown',e=>{
     e.preventDefault();e.stopPropagation();grip.setPointerCapture(e.pointerId);pickAnn(a.id);let moved=false;
@@ -2303,6 +2312,8 @@ function bindAnnEvents(P){
   let draft=null;
   P.ann.addEventListener('pointerdown',e=>{
     if(e.button>0)return;
+    /* 6.10.13: אצבע שנייה באמצע ציור (צביטה) מבטלת את הקו: הטיוטה נמחקת מהמסך ולא נשארת יתומה */
+    if(draft){if(draft.el)draft.el.remove();draft=null;return;}
     const tool=S.tool;const[cx,cy]=localXY(P,e);
     if(tool==='text'){
       if(e.target.closest('.tw'))return;
@@ -4244,13 +4255,16 @@ function syncFontUI(){
 function applyFontUI(){
   const k=$('fontSel').value,b=$('boldChk').checked;
   if(S.tool==='text'){S.textFont=k;S.textBold=b;const a=S.anns.find(x=>x.id===S.lastText);
-    if(a){a.font=k;a.bold=b;const el=document.querySelector(`.tw[data-id="${a.id}"] .tx`);if(el){el.style.fontFamily=cssFont(k);el.style.fontWeight=b?700:400;}setDirty(true);}}
+    if(a){snapshot();/* 6.10.13: גם שינוי גופן/הדגשה בתיבת טקסט ניתן לביטול */a.font=k;a.bold=b;const el=document.querySelector(`.tw[data-id="${a.id}"] .tx`);if(el){el.style.fontFamily=cssFont(k);el.style.fontWeight=b?700:400;}setDirty(true);}}
   if(S.tool==='edit'){const a=S.anns.find(x=>x.id===S.lastEdit);if(a){snapshot();a.font=k;a.bold=b;a._style&&a._style();}}
 }
 $('fontSel').addEventListener('change',applyFontUI);$('boldChk').addEventListener('change',applyFontUI);
+/* 6.10.13: שינוי גודל מהמחוון לתיבת טקסט או לשורה ערוכה נכנס להיסטוריה, צילום אחד לכל גרירה (מתאפס ב-change) */
+let sizeSnap=false;$('size').addEventListener('change',()=>{sizeSnap=false;});
+const sizeSnapOnce=()=>{if(!sizeSnap){sizeSnap=true;snapshot();}};
 $('size').addEventListener('input',e=>{const t=S.tool;if(!SIZES[t])return;S.size[t]=+e.target.value;$('sizeVal').textContent=e.target.value;
-  if(t==='edit'&&S.lastEdit){const a=S.anns.find(x=>x.id===S.lastEdit);if(a){const k=+e.target.value/a.size;a.size=+e.target.value;a.lh*=k;a._style&&a._style();setDirty(true);}}
-  if(t==='text'&&S.lastText){const a=S.anns.find(x=>x.id===S.lastText);const el=document.querySelector(`.tw[data-id="${S.lastText}"] .tx`);if(a&&el){a.size=S.size.text;el.style.fontSize=a.size*S.zoom+'px';setDirty(true);}}});
+  if(t==='edit'&&S.lastEdit){const a=S.anns.find(x=>x.id===S.lastEdit);if(a){sizeSnapOnce();const k=+e.target.value/a.size;a.size=+e.target.value;a.lh*=k;a._style&&a._style();setDirty(true);}}
+  if(t==='text'&&S.lastText){const a=S.anns.find(x=>x.id===S.lastText);const el=document.querySelector(`.tw[data-id="${S.lastText}"] .tx`);if(a&&el){sizeSnapOnce();a.size=S.size.text;el.style.fontSize=a.size*S.zoom+'px';setDirty(true);}}});
 $('tools').addEventListener('click',e=>{const b=e.target.closest('.tool');if(!b)return;
   if(b.dataset.action==='sign'){if(!S.doc){toast('פתחו קודם קובץ PDF');return;}openSig();return;}
   if(b.dataset.action==='image'){if(!S.doc){toast('פתחו קודם קובץ PDF');return;}$('imgFile').click();return;}
@@ -6447,7 +6461,7 @@ if('launchQueue' in window){
     if(!STATUS_URL||typeof USER==='undefined'||!validMail(USER.mail||''))return;
     // once a day — and at once after an update, so the list shows the version people really use (6.2.1)
     if(usage.sent===today()&&usage.ver===APP_VER)return;
-    const counts={...usage.c};const body=JSON.stringify({mail:USER.mail,tok:typeof regTok==='function'?regTok():'',counts,ver:APP_VER,day:today()});
+    const counts={...usage.c};/* 6.10.13: השם נשלח גם כאן, כדי שרשומה ישנה עם שם תקבל קוד מכשיר */const body=JSON.stringify({mail:USER.mail,name:USER.name||"",tok:typeof regTok==='function'?regTok():'',counts,ver:APP_VER,day:today()});
     if(beacon){if(navigator.sendBeacon&&navigator.sendBeacon(STATUS_URL,new Blob([body],{type:'text/plain'}))){usage={c:{},sent:today(),ver:APP_VER};wr(U_KEY,usage);}return;}
     fetch(STATUS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body}).then(r=>r.ok?r.json():null).then(j=>{
       if(!j)return;

@@ -375,6 +375,9 @@ function observe() {
 function stash() {
   const t = TB.cur; if (!t || t.ed || !S.doc) return;
   RA.stop();
+  /* 6.10.13: טיוטה שממתינה (2.5 שניות אחרי עריכה) נשמרת עכשיו, לפני ש-S מתרוקן. אחרת setDirty(false) של הלשונית הבאה ביטל אותה.
+     SIMAN_DRAFT_FLUSH מוגדר ב-siman-ux.js; saveDraft קורא את S באופן סינכרוני עד ה-await הראשון */
+  if (S.dirty && typeof window.SIMAN_DRAFT_FLUSH === 'function') try { Promise.resolve(SIMAN_DRAFT_FLUSH()).catch(() => {}); } catch (_) {}
   const d = {};
   for (const k of KEEP) d[k] = S[k];
   d.top = $('desk').scrollTop; d.left = $('desk').scrollLeft;
@@ -390,7 +393,8 @@ function stash() {
   d.trFrag = rf;
   t.data = d;
   pickAnn(null);
-  Object.assign(S, { bytes: null, doc: null, pages: [], anns: [], hist: [], redo: [], dirty: false, handle: null, office: null, sel: new Set(), hasForm: false, name: '' });
+  /* 6.10.13: lastText/lastEdit מאופסים: המספרים של הסימונים חוזרים בכל קובץ, והמחוון או הגופן שינו תיבה בלשונית אחרת */
+  Object.assign(S, { bytes: null, doc: null, pages: [], anns: [], hist: [], redo: [], dirty: false, handle: null, office: null, sel: new Set(), hasForm: false, name: '', lastText: null, lastEdit: null });
   TR.stop = true; TR.pages = [];
 }
 function applyUI() {
@@ -413,7 +417,8 @@ function restore(t) {
   layout();
   $('desk').scrollTop = d.top; $('desk').scrollLeft = d.left;
   TR.pages = d.tr.pages || []; TR.src = d.tr.src; TR.langFromApi = d.tr.langFromApi; TR.stop = true;
-  $('tpResults').append(d.trFrag);
+  /* 6.10.13: replaceChildren ולא append: אחרי סגירת הלשונית שבחזית, התרגום שלה נשאר והתערבב עם התרגום של הלשונית הבאה */
+  $('tpResults').replaceChildren(d.trFrag);
   $('tpLang').textContent = d.tr.lang; $('tpFoot').classList.toggle('hidden', !d.tr.foot); $('tpFmt').classList.toggle('hidden', !d.tr.fmt);
   $('tpStatus').textContent = d.tr.status; $('tpStatus').classList.remove('err');
   setTarget(d.tr.target || 'he');
@@ -492,7 +497,8 @@ async function closeTab(t, o = {}) {
       try { S.doc && S.doc.destroy(); } catch (_) {}
       if (io) io.disconnect(); if (far) far.disconnect();
       $('pages').innerHTML = '';
-      Object.assign(S, { doc: null, dirty: false });
+      /* 6.10.13: איפוס מלא: קודם נשארו ב-S הבתים, הסימונים וה-handle של הקובץ שנסגר (למשל כשהלשונית הבאה היא עורך) */
+      Object.assign(S, { bytes: null, doc: null, pages: [], anns: [], hist: [], redo: [], dirty: false, handle: null, office: null, sel: new Set(), hasForm: false, name: '', lastText: null, lastEdit: null });
     }
     TB.cur = null;
     const next = TB.list[Math.min(i, TB.list.length - 1)];
@@ -505,6 +511,8 @@ async function closeAll() {
   const dirty = TB.list.filter(t => tabInfo(t).dirty).length;
   if (dirty && !confirm(dirty === 1 ? 'בקובץ אחד יש שינויים שלא נשמרו. לסגור הכל בכל זאת?' : `ב-${dirty} קבצים יש שינויים שלא נשמרו. לסגור הכל בכל זאת?`)) return;
   const list = TB.list; TB.list = [];
+  /* 6.10.13: כמו בסגירת לשונית אחת: מי שסגר בלי לשמור ויתר, והטיוטות של הקבצים האלה נמחקות */
+  for (const t of list) if (!t.ed) try { const d = tabData(t); if (d.dirty && window.SIMAN_DRAFT_DEL) SIMAN_DRAFT_DEL(d.name); } catch (_) {}
   for (const t of list) {
     if (t.ed) { if (edLive(t)) { t.closing = true; try { await edApi(t.ed).close(); } catch (_) {} } }
     else if (t !== TB.cur) { try { t.data.doc && t.data.doc.destroy(); } catch (_) {} }
@@ -2957,6 +2965,8 @@ function blocksDocx(pages) {
     if (pi) body.push('<w:p><w:r><w:br w:type="page"/></w:r></w:p>');
     for (const b of blocks) {
       if (b.t !== 'oli') lastOl = false;
+      /* 6.10.13: טבלה בלי אף תא (שורות ריקות) נתנה רוחב Infinity וקובץ Word פגום: מדלגים עליה */
+      if (b.t === 'table' && !(b.rows || []).some(r => r && r.length)) continue;
       if (b.t === 'h1') body.push(para(b.text, { style: 'Heading1', keep: true }));
       else if (b.t === 'h2') body.push(para(b.text, { style: 'Heading2', keep: true }));
       else if (b.t === 'li') body.push(para(b.text, { style: 'ListParagraph', num: 1 }));
@@ -3052,6 +3062,8 @@ async function blocksPdf(pages) {
     y -= after;
   };
   const table = rows => {
+    /* 6.10.13: טבלה בלי אף תא: רוחב העמודה היה Infinity. מדלגים עליה */
+    rows = (rows || []).map(r => r || []); if (!rows.some(r => r.length)) return;
     const n = Math.max(...rows.map(r => r.length)), cw = maxW / n, sz = 10, L = sz * 1.4, pad = 5;
     const tDir = paraDir(rows.flat().join(' '), docDir);
     y -= 4;

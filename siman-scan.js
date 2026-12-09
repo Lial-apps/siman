@@ -860,7 +860,8 @@ const CAM = {
       try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' } } }); }
       catch (e2) { return this.noCam(/NotAllowed|Permission|Security/i.test(e2.name + e2.message) ? 'לא ניתנה הרשאה למצלמה. אפשר לאשר אותה בהגדרות הדפדפן, או לצלם בדרך אחרת:' : 'לא נמצאה מצלמה במכשיר הזה.'); }
     }
-    if (root.hidden || this.view !== 'cam') { this.stopCam(); return; }
+    // 6.10.13: גם כשהאפליקציה עברה לרקע בזמן שחיכינו להרשאה: המצלמה (והנורית שלה) לא נשארת דולקת ברקע
+    if (root.hidden || this.view !== 'cam' || document.hidden) { this.stopCam(); return; }
     this.track = this.stream.getVideoTracks()[0];
     const v = this.video; v.srcObject = this.stream;
     // 6.8: a camera closed before its picture arrived never sent "loadedmetadata": the wait never ended and the camera could not be started again until the app was reloaded
@@ -948,7 +949,8 @@ const CAM = {
     clearTimeout(this.timer);
     if (!this.stream || this.view !== 'cam' || root.hidden) return;
     const v = this.video, t0 = performance.now();
-    if (v.videoWidth && !this.shooting && !$r('.scn-sheet:not([hidden])')) {
+    // 6.10.13: לא בזמן עבודה (ייבוא מהגלריה, חיבור מגה סריקה): צילום אוטומטי באמצע הוסיף עמוד לא צפוי, ובמצב תעודה/QR הייבוא מחליף זמנית ל"מסמך"
+    if (v.videoWidth && !this.shooting && !$r('.scn-sheet:not([hidden])') && $r('.scn-busy').hidden) {
       try {
         if (this.mode === 'qr') this.scanQr().catch(() => {});
         else if (this.mode === 'mega') { if (this.mega && this.mega.on) this.megaStep(); }
@@ -1203,6 +1205,8 @@ const CAM = {
       const img = await decodeImg(blob), c = warp(img, q || FULL, 1400); if (img.close) img.close();
       // כרטיס לרוחב
       const card = c.height > c.width ? rotated(c, 90) : c;
+      // 6.10.13: המצב הוחלף בזמן שהצילום עוד עובד: הצילום לא נשמר כצד קדמי (אחרת הצילום הבא במצב תעודה נלקח כגב שלו)
+      if (this.mode !== 'id') { free(card); return; }
       if (!this.idFront) { this.idFront = card; this.setHint(this.modeHint()); this.sheet('id1'); return; }
       const front = this.idFront; this.idFront = null;
       await this.addIdPage(front, card);

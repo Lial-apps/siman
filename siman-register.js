@@ -51,6 +51,11 @@ async function tokState(rec, tok) {
   const t = String(tok || '');
   return t && t.length <= 80 && sameText(rec.tokh, await hashTok(t)) ? 'ok' : 'no';
 }
+// 6.10.13: רשומה ישנה בלי קוד (legacy) נמסרת למכשיר רק כשהשם שנשלח זהה לשם השמור בה (אם נשמר שם).
+// אין שליחת מייל, אז זה המעט שמבדיל בין הבעלים למי שרק יודע את המייל. claimedAt = מתי נמסרה, ל-/delete.
+const normName = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+const legacyNameOk = (rec, name) => !normName(rec.name) || normName(rec.name) === normName(name);
+const CLAIM_WAIT = 864e5;   // 6.10.13: יום שלם בין מסירת רשומה ישנה למחיקה שלה
 // 6.10.11: מונים אטומיים ב-D1 (env.DB = אותו מסד של siman-ai, הטבלה ai_usage) — לכל כתובת IP לשעה.
 // day = השעה ב-UTC ("2026-12-08T13"), כך שהניקוי של siman-ai (day < לפני 3 ימים) מוחק גם אותם.
 // מחזיר את המספר אחרי ההוספה, או null כשאין DB או שה-DB לא עונה (ואז ההתנהגות כמו קודם).
@@ -109,11 +114,12 @@ export default {
       const old = await env.USERS.get(key, 'json');
       const now = new Date().toISOString();
       const ts = await tokState(old, d.tok);
-      if (ts === 'no') { const t0 = old.trialStart || now; return json({ ok: true, trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
-      const tok = ts === 'new' ? randTok() : '';
       // 6.10.11: רשומה ישנה בלי קוד (לפני 6.9.10): המייל לבדו לא מוכיח בעלות, אז השם וההסכמה לעדכונים
       // נשארים כפי שהם. המכשיר מקבל קוד, והשינוי הבא שלו (עם הקוד) כבר נשמר.
       const legacy = !!old && !old.tokh;
+      // 6.10.13: רשומה ישנה עם שם אחר מהשם ששמור בה — כמו מכשיר זר (בלי קוד ובלי כתיבה)
+      if (ts === 'no' || (legacy && !legacyNameOk(old, d.name))) { const t0 = old.trialStart || now; return json({ ok: true, trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
+      const tok = ts === 'new' ? randTok() : '';
       const rec = {
         ...(old || {}),
         mail,
@@ -127,6 +133,7 @@ export default {
       };
       if (adminMails(env).includes(mail)) rec.plan = 'admin';
       if (tok) rec.tokh = await hashTok(tok);
+      if (tok && legacy) rec.claimedAt = now;   // 6.10.13
       await env.USERS.put(key, JSON.stringify(rec));
       return json({ ...(tok ? { tok } : {}), ok: true, plan: rec.plan || 'launch', trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS) });
     }
@@ -144,12 +151,16 @@ export default {
       const key = 'u:' + mail;
       const now = new Date().toISOString();
       const day = now.slice(0, 10);
-      const rec = (await env.USERS.get(key, 'json')) || { mail, first: now };
+      const stored = await env.USERS.get(key, 'json'), rec = stored || { mail, first: now };
       const ts = await tokState(rec, d.tok);
       // 6.10.7: מכשיר זר (בלי הקוד) לא מקבל את התוכנית של הרשומה — תמיד launch
       if (ts === 'no') { const t0 = rec.trialStart || now; return json({ ok: true, plan: 'launch', trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
-      const tok = ts === 'new' ? randTok() : '';
+      // 6.10.13: רשומה ישנה עם שם שמור נמסרת כאן רק עם אותו שם (d.name, שהאפליקציה שולחת מ-6.10.13).
+      // בלי זה: הספירות נשמרות כמו קודם, אבל בלי קוד ובלי התוכנית של הרשומה.
+      const legacy = !!stored && !stored.tokh, unproven = legacy && !legacyNameOk(stored, d.name);
+      const tok = ts === 'new' && !unproven ? randTok() : '';
       if (tok) rec.tokh = await hashTok(tok);
+      if (tok && legacy) rec.claimedAt = now;
       if (!rec.trialStart) rec.trialStart = now;
       rec.last = now;
       rec.ver = String(d.ver || '').slice(0, 12);
@@ -170,7 +181,7 @@ export default {
       rec.usage = usage;
       if (adminMails(env).includes(mail)) rec.plan = 'admin';
       await env.USERS.put(key, JSON.stringify(rec)); // one write per user per day
-      return json({ ok: true, plan: rec.plan || 'launch', trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS), ...(tok ? { tok } : {}) });
+      return json({ ok: true, plan: (!unproven && rec.plan) || 'launch', trialStart: rec.trialStart, trialEnd: addMonths(rec.trialStart, TRIAL_MONTHS), ...(tok ? { tok } : {}) });
     }
 
     // account deletion from the app's settings
@@ -186,6 +197,8 @@ export default {
       if (!rec) return json({ ok: true });   // 6.10.12: אין רשומה — אין מה למחוק (בלי כתיבה מיותרת ל-KV)
       // 6.10.11: מחיקה רק עם הקוד של המכשיר ('ok'). קודם רשומה ישנה בלי קוד ('new') נמחקה לפי המייל לבדו.
       if (rec && (await tokState(rec, d.tok)) !== 'ok') return json({ error: 'other device' }, 403);
+      // 6.10.13: רשומה ישנה שנמסרה למכשיר לפני פחות מיום — עוד לא נמחקת (מי שרק ידע את המייל לא ימחק מיד)
+      if (rec.claimedAt && Date.now() - Date.parse(rec.claimedAt) < CLAIM_WAIT) return json({ error: 'claimed recently' }, 403);
       await env.USERS.delete('u:' + mail);
       return json({ ok: true });
     }

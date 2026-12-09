@@ -623,7 +623,11 @@ function drawTable(X, ctx, frame, tbl, div, b, o) {
   const grid = kids(kid(tbl, 'tblGrid'), 'gridCol').map(g => num(at(g, 'w')) / PT);
   const cg = document.createElement('colgroup'); for (const w of grid) { const c = document.createElement('col'); c.style.width = w + 'pt'; cg.append(c); } t.append(cg);
   const tp = kid(tbl, 'tblPr'); const firstRow = at(tp, 'firstRow') === '1', band = at(tp, 'bandRow') === '1';
-  if (at(tp, 'rtl') === '1') t.dir = 'rtl';   // 6.10.12: טבלה מימין לשמאל: העמודה הראשונה מימין, כמו ב-PowerPoint  const acc = colorOf(aColor('accent1'), ctx);
+  if (at(tp, 'rtl') === '1') t.dir = 'rtl';   // 6.10.12: טבלה מימין לשמאל: העמודה הראשונה מימין, כמו ב-PowerPoint
+  /* 6.10.13: acc הוגדר בתוך ההערה שלמעלה, וכל טבלה עם שורת כותרת נפלה (acc is not defined) */
+  const acc = colorOf(aColor('accent1'), ctx);
+  /* 6.10.13: tableStyleId הוא רכיב בן ולא תכונה (at החזיר null, תמיד שונה מ-undefined): צבע כותרת רק לטבלה עם סגנון, ולא לסגנונות "ללא סגנון" */
+  const tsId = (kid(tp, 'tableStyleId') || {}).textContent || '', styled = !!tsId && !/^\{?(2D5ABB26-0587-4C30-8999-92F81FD0307C|5940675A-B579-460E-94D1-54222C63F5DA)\}?$/i.test(tsId.trim());
   kids(tbl, 'tr').forEach((tr, ri) => {
     const row = document.createElement('tr'); row.style.height = num(at(tr, 'h')) / PT + 'pt';
     kids(tr, 'tc').forEach((tc, ci) => {
@@ -632,14 +636,14 @@ function drawTable(X, ctx, frame, tbl, div, b, o) {
       if (at(tc, 'gridSpan')) td.colSpan = +at(tc, 'gridSpan'); if (at(tc, 'rowSpan')) td.rowSpan = +at(tc, 'rowSpan');
       const pr = kid(tc, 'tcPr');
       let f = fillOf(pr, ctx, X, o.R);
-      if (!f && at(tp, 'tableStyleId') !== undefined) { if (firstRow && ri === 0) f = { color: acc }; else if (band && ri % 2 === 1) f = { color: 'rgba(0,0,0,.05)' }; }
+      if (!f && styled) { if (firstRow && ri === 0) f = { color: acc }; else if (band && ri % 2 === 1) f = { color: 'rgba(0,0,0,.05)' }; }
       if (f && f.color && !f.none) td.style.background = f.color;
       for (const [k, css] of [['lnL', 'borderLeft'], ['lnR', 'borderRight'], ['lnT', 'borderTop'], ['lnB', 'borderBottom']]) { const l = pr && kid(pr, k); if (l && !kid(l, 'noFill')) { const c = colorOf(kid(l, 'solidFill'), ctx) || '#888'; td.style[css] = `${Math.max(.5, num(at(l, 'w'), 12700) / PT)}pt solid ${c}`; } else if (!l) td.style[css] = '.75pt solid rgba(0,0,0,.25)'; }
       const tb = kid(tc, 'txBody');
       const tx = renderText(X, ctx, frame, tb || aNew(tbl.ownerDocument, 'txBody'), td, { sources: ctx.pres ? [ctx.pres.getElementsByTagNameNS(NS.p, 'defaultTextStyle')[0]].filter(Boolean) : [], bodyPrs: [], rmap: o.live ? X.rmap : null });
       Object.assign(tx.style, { position: 'relative', padding: `${num(at(pr, 'marT'), 45720) / PT}pt ${num(at(pr, 'marR'), 91440) / PT}pt ${num(at(pr, 'marB'), 45720) / PT}pt ${num(at(pr, 'marL'), 91440) / PT}pt`,
         justifyContent: at(pr, 'anchor') === 'ctr' ? 'center' : at(pr, 'anchor') === 'b' ? 'flex-end' : 'flex-start' });
-      if (firstRow && ri === 0) for (const pp of tx.querySelectorAll('.pp')) { pp.style.fontWeight = pp.style.fontWeight || '700'; if (!f || f.color === acc) pp.style.color = '#fff'; }
+      if (firstRow && ri === 0 && styled) for (const pp of tx.querySelectorAll('.pp')) { pp.style.fontWeight = pp.style.fontWeight || '700'; if (!f || f.color === acc) pp.style.color = '#fff'; }
       tx.classList.remove('blank');
       if (o.live) X.dom.set(tx, { node: frame, top: o.top, tx: tb, tc });
       row.append(td);
@@ -1910,7 +1914,11 @@ function startResize(e, hd) {
 /* ---------- slide show */
 function present(from) {
   if (X.editing) exitEdit();
+  /* 6.10.13: שקפים מוסתרים (show="0") מדולגים בהצגה, כמו ב-PowerPoint; "מהשקף הזה" על שקף מוסתר מציג אותו */
+  const hid = n => { const s = X.files.get(X.order[n]); return typeof s === 'string' && /<p:sld\b[^>]*\sshow="(0|false)"/.test(s.slice(0, 4000)); };
+  const nextVis = (n, d) => { while (n >= 0 && n < X.order.length && hid(n)) n += d; return n; };
   let i = from || 0;
+  if (!from) { const v = nextVis(0, 1); if (v < X.order.length) i = v; }
   const ov = document.createElement('div'); ov.className = 'pe-play'; ov.tabIndex = 0;
   const bar = document.createElement('div'); bar.className = 'bar';
   document.body.append(ov);
@@ -1924,13 +1932,13 @@ function present(from) {
   };
   ov.append(bar); show();
   const end = () => { removeEventListener('keydown', key, true); removeEventListener('resize', show); ov.remove(); if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); if (X) goSlide(i); };
-  const go = d => { const n = i + d; if (n < 0) return; if (n >= X.order.length) { end(); return; } i = n; show(); };
+  const go = d => { const n = nextVis(i + d, d); if (n < 0) return; if (n >= X.order.length) { end(); return; } i = n; show(); };
   const key = e => {
     e.stopPropagation();
     if (e.key === 'Escape') { e.preventDefault(); end(); }
     else if (/^(ArrowLeft|ArrowDown|PageDown| |Enter|n)$/.test(e.key)) { e.preventDefault(); go(1); }
     else if (/^(ArrowRight|ArrowUp|PageUp|Backspace|p)$/.test(e.key)) { e.preventDefault(); go(-1); }
-    else if (e.key === 'Home') { i = 0; show(); } else if (e.key === 'End') { i = X.order.length - 1; show(); }
+    else if (e.key === 'Home') { const v = nextVis(0, 1); if (v < X.order.length) i = v; show(); } else if (e.key === 'End') { const v = nextVis(X.order.length - 1, -1); if (v >= 0) i = v; show(); }
   };
   ov.addEventListener('click', e => go(e.clientX < innerWidth / 2 ? 1 : -1));
   ov.addEventListener('mousemove', () => { ov.classList.add('cur'); clearTimeout(hideT); hideT = setTimeout(() => ov.classList.remove('cur'), 1500); });
