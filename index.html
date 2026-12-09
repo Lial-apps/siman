@@ -24,6 +24,8 @@ var v=dark?b.d:b.l;for(var k in v)d.style.setProperty('--v7-'+k,v[k]);
 d.setAttribute('data-theme',dark?'dark':'light');
 var m=document.querySelector('meta[name="theme-color"]');if(m&&v.surface)m.setAttribute('content',v.surface);})();</script>
 <style>
+/* 6.10.17: הצבעים של סימן נקבעים כאן, לא בדפדפן: במצב בהיר "only light" מונע מהטלפון להחשיך את הדף בעצמו */
+html{color-scheme:only light}html[data-theme="dark"]{color-scheme:dark}
 @font-face{font-family:"SF-heebo";font-weight:400;font-display:swap;src:url(font-heebo-400.ttf) format("truetype");}
 @font-face{font-family:"SF-heebo";font-weight:700;font-display:swap;src:url(font-heebo-700.ttf) format("truetype");}
 @font-face{font-family:"SF-rubik";font-weight:400;font-display:swap;src:url(font-rubik-400.ttf) format("truetype");}
@@ -1361,7 +1363,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.16">סימן</b><span class="ver">6.10.16</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.17">סימן</b><span class="ver">6.10.17</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -6544,7 +6546,7 @@ if('launchQueue' in window){
 <script src="siman-voice.js?v=6.8.0" defer></script>
 <script src="siman-back.js?v=6.6.2" defer></script>
 <!-- 5.9.3: one design for everyone (the ?beta=1 shell and the classic design were removed) -->
-<link rel="stylesheet" href="siman-v7.css?v=5.9.6">
+<link rel="stylesheet" href="siman-v7.css?v=6.10.17">
 <script src="siman-v7.js?v=6.9.0" defer></script>
 <script src="siman-media.js?v=6.8.0" defer></script>
 <script src="siman-scan.js?v=6.9.10" defer></script>

@@ -12,7 +12,7 @@ html.v7:not(#_){
   --shadow:0 1px 2px rgba(15,33,63,.08),0 8px 24px rgba(15,33,63,.08);
 }
 /* פקדים מובנים (רשימות, תיבות סימון, פסי גלילה) בצבעי המצב שנבחר */
-html.v7{color-scheme:light}
+html.v7{color-scheme:only light} /* 6.10.17: "only" — דפדפנים בטלפון (מצב כהה אוטומטי לאתרים) לא מחשיכים את המראה הבהיר */
 html.v7[data-theme="dark"]{color-scheme:dark}
 /* מצב כהה: צבע הסכנה וכפתורים בצבע קבוע, בניגודיות קריאה */
 html.v7[data-theme="dark"]:not(#_){--danger:#FF8A80}
