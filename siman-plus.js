@@ -341,13 +341,17 @@ async function park(t) {
   if (!edLive(t)) return;
   const A = edApi(t.ed), st = edState(t.ed); if (!A || !st) return;
   busy(true, 'שומר את הקובץ בצד…');
+  /* 6.10.14: אם בניית הקובץ נכשלה, העורך נשאר פתוח והלשונית נשארת חיה (קודם liveEl התאפס, והלשונית נחשבה מתה ונעלמה ב-dropDead). מחזירים false והמעבר מתבטל */
+  let r;
+  try { r = await A._test[ED[t.ed].build](); }
+  catch (e) { console.error(e); busy(false); toast('לא הצלחתי להכין את הקובץ שבעורך כדי לעבור לקובץ אחר, ולכן הוא נשאר פתוח. כדאי לשמור אותו: ' + (e && e.message || e)); return false; }
   try {
-    const r = await A._test[ED[t.ed].build]();
     const info = tabInfo(t);
     t.data = { bytes: r && r.bytes ? r.bytes : r, name: info.name, dirty: info.dirty, opts: st.opts };
     t.parking = true;
     await A.close();
   } finally { t.parking = false; t.liveEl = null; busy(false); }
+  return true;
 }
 async function unpark(t) {
   const d = t.data; if (!d) return;
@@ -360,9 +364,10 @@ async function unpark(t) {
 }
 // leave the tab in front / bring a tab to the front (desk tabs and editor tabs alike)
 async function leave() {
-  const c = TB.cur; if (!c) return;
-  if (c.ed) { if (edLive(c)) await park(c); } else stash();
+  const c = TB.cur; if (!c) return true;
+  if (c.ed) { if (edLive(c) && (await park(c)) === false) return false; } else stash(); /* 6.10.14: העורך לא נשמר בצד: נשארים בו */
   TB.cur = null;
+  return true;
 }
 async function enter(t) { if (t.ed) { await unpark(t); await new Promise(r => setTimeout(r, 0)); aiFlush(t); } else restore(t); renderTabs(); AS.onTab(); }
 
@@ -393,10 +398,13 @@ function stash() {
   d.trFrag = rf;
   t.data = d;
   pickAnn(null);
+  dropPending();
   /* 6.10.13: lastText/lastEdit מאופסים: המספרים של הסימונים חוזרים בכל קובץ, והמחוון או הגופן שינו תיבה בלשונית אחרת */
   Object.assign(S, { bytes: null, doc: null, pages: [], anns: [], hist: [], redo: [], dirty: false, handle: null, office: null, sel: new Set(), hasForm: false, name: '', lastText: null, lastEdit: null });
   TR.stop = true; TR.pages = [];
 }
+/* 6.10.14: תמונה או חתימה שמחכה להנחה (S.pending) שייכת לקובץ שבו נבחרה: במעבר לשונית היא מתבטלת, והכלי חוזר לבחירה (גם הסמן) */
+function dropPending() { S.pending = null; if (S.tool === 'place') setTool('select'); }
 function applyUI() {
   setDirty(S.dirty);
   $('fname').textContent = dispName(S.office ? S.office.name : S.name);
@@ -422,6 +430,7 @@ function restore(t) {
   $('tpLang').textContent = d.tr.lang; $('tpFoot').classList.toggle('hidden', !d.tr.foot); $('tpFmt').classList.toggle('hidden', !d.tr.fmt);
   $('tpStatus').textContent = d.tr.status; $('tpStatus').classList.remove('err');
   setTarget(d.tr.target || 'he');
+  dropPending();
   applyUI();
   updatePageInfo();
   if (!$('pgpanel').classList.contains('hidden')) { renderThumbs(); updateSel(); }
@@ -431,7 +440,7 @@ function toEmpty() {
   if (io) io.disconnect(); if (far) far.disconnect();
   $('pages').innerHTML = '';
   Object.assign(S, { bytes: null, doc: null, pages: [], anns: [], hist: [], redo: [], dirty: false, handle: null, office: null, sel: new Set(), hasForm: false, name: '' });
-  pickAnn(null); TR.reset();
+  pickAnn(null); TR.reset(); dropPending();
   setDirty(false); document.title = 'סימן';
   $('fname').textContent = '';
   $('empty').classList.remove('hidden');
@@ -447,7 +456,7 @@ openFile = async function (file, handle) {
   if (!file) return;
   if (TB.depth === 0 && TB.cur && TB.cur.ed && !(typeof needReg === 'function' && needReg())) {
     if (TB.list.length >= MAX_TABS) { toast(`אפשר לפתוח עד ${MAX_TABS} קבצים יחד. סגרו אחד מהם כדי לפתוח עוד`); return; }
-    if (edLive(TB.cur)) { await park(TB.cur); TB.prev = TB.cur; } else TB.prev = null;
+    if (edLive(TB.cur)) { if ((await park(TB.cur)) === false) return; /* 6.10.14 */ TB.prev = TB.cur; } else TB.prev = null;
     TB.cur = null;
   } else if (TB.depth === 0 && S.doc && TB.cur && !(typeof needReg === 'function' && needReg())) {
     if (TB.list.length >= MAX_TABS) { toast(`אפשר לפתוח עד ${MAX_TABS} קבצים יחד. סגרו אחד מהם כדי לפתוח עוד`); return; }
@@ -475,7 +484,7 @@ async function switchTo(t) {
   if (t === TB.cur || switching) return;
   if (isBusy() || TR.running) { toast('רגע, פעולה עדיין רצה'); return; }
   switching = true; switchingAt = Date.now();
-  try { await leave(); await enter(t); } finally { switching = false; renderTabs(); }
+  try { if (!(await leave())) return; /* 6.10.14 */ await enter(t); } finally { switching = false; renderTabs(); }
 }
 // o.force: the question about unsaved changes was already asked (the home card asks inside the app)
 async function closeTab(t, o = {}) {
@@ -484,7 +493,7 @@ async function closeTab(t, o = {}) {
   const info = tabInfo(t);
   if (info.dirty && !o.force && !confirm(`ב"${info.name}" יש שינויים שלא נשמרו. לסגור בכל זאת?`)) return false;
   // 6.10.7: מי שסגר בלי לשמור ויתר על השינויים: הטיוטה של הקובץ הזה (רק שלו) נמחקת
-  if (info.dirty && !t.ed) try { window.SIMAN_DRAFT_DEL && SIMAN_DRAFT_DEL(tabData(t).name); } catch (_) {}
+  if (info.dirty && !t.ed) try { window.SIMAN_DRAFT_DEL && SIMAN_DRAFT_DEL(tabData(t).name, t); } catch (_) {}
   const i = TB.list.indexOf(t); if (i < 0) { renderTabs(); return true; }
   TB.list.splice(i, 1);
   if (homeFrom === t) homeFrom = null;
@@ -502,9 +511,12 @@ async function closeTab(t, o = {}) {
     }
     TB.cur = null;
     const next = TB.list[Math.min(i, TB.list.length - 1)];
+    /* 6.10.14: הלשונית הבאה היא עורך: שם הקובץ וכפתורי שולחן העבודה עוד הראו את הקובץ שנסגר. מנקים אותם כמו בלי קבצים */
+    if (next && next.ed && !t.ed) toEmpty();
     if (next) await enter(next); else toEmpty();
   }
   renderTabs();
+  if (typeof bigGC === 'function') try { bigGC(); } catch (_) {} /* 6.10.14: תמונות וחתימות שרק הלשונית שנסגרה החזיקה משתחררות */
   return true;
 }
 async function closeAll() {
@@ -512,7 +524,7 @@ async function closeAll() {
   if (dirty && !confirm(dirty === 1 ? 'בקובץ אחד יש שינויים שלא נשמרו. לסגור הכל בכל זאת?' : `ב-${dirty} קבצים יש שינויים שלא נשמרו. לסגור הכל בכל זאת?`)) return;
   const list = TB.list; TB.list = [];
   /* 6.10.13: כמו בסגירת לשונית אחת: מי שסגר בלי לשמור ויתר, והטיוטות של הקבצים האלה נמחקות */
-  for (const t of list) if (!t.ed) try { const d = tabData(t); if (d.dirty && window.SIMAN_DRAFT_DEL) SIMAN_DRAFT_DEL(d.name); } catch (_) {}
+  for (const t of list) if (!t.ed) try { const d = tabData(t); if (d.dirty && window.SIMAN_DRAFT_DEL) SIMAN_DRAFT_DEL(d.name, t); } catch (_) {}
   for (const t of list) {
     if (t.ed) { if (edLive(t)) { t.closing = true; try { await edApi(t.ed).close(); } catch (_) {} } }
     else if (t !== TB.cur) { try { t.data.doc && t.data.doc.destroy(); } catch (_) {} }
@@ -577,7 +589,7 @@ for (const fn of ['openWordEditor', 'openExcelEditor', 'openPptEditor']) {
   const one = window[fn];
   if (typeof one !== 'function') continue;
   window[fn] = async function (...args) {
-    if (TB.cur && TB.cur.ed && edLive(TB.cur)) { await park(TB.cur); TB.prev = TB.cur; TB.cur = null; }
+    if (TB.cur && TB.cur.ed && edLive(TB.cur)) { if ((await park(TB.cur)) === false) return; /* 6.10.14 */ TB.prev = TB.cur; TB.cur = null; }
     return one.apply(this, args);
   };
 }
@@ -650,16 +662,23 @@ function allMenu(anchor) {
 // a PDF of every tab, with its marks: each tab is brought up in turn and built
 async function eachTabPdf(label) {
   const back = TB.cur, out = [];
-  if (back && back.ed) await leave();
-  for (const t of deskTabs()) {
-    if (t !== TB.cur) { stash(); restore(t); }
-    busy(true, `${label}: ${tabName(t)}…`);
-    const bytes = await buildPdf();
-    const base = (S.office ? S.office.base || S.office.name : S.name).replace(/\.(pdf|docx|xlsx|pptx|doc)$/i, '');
-    out.push({ name: base + '.pdf', bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) });
+  if (back && back.ed && !(await leave())) throw new Error('הקובץ שבעורך לא נשמר בצד'); /* 6.10.14 */
+  /* 6.10.14: גם כשבניית אחד הקבצים נכשלת באמצע, חוזרים ללשונית שממנה התחלנו, ומדף הבית (back=null) חוזרים לדף הבית */
+  try {
+    for (const t of deskTabs()) {
+      if (t !== TB.cur) { stash(); restore(t); }
+      busy(true, `${label}: ${tabName(t)}…`);
+      const bytes = await buildPdf();
+      const base = (S.office ? S.office.base || S.office.name : S.name).replace(/\.(pdf|docx|xlsx|pptx|doc)$/i, '');
+      out.push({ name: base + '.pdf', bytes: bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes) });
+    }
+  } finally {
+    try {
+      if (back) { if (TB.cur !== back) { stash(); TB.cur = null; await enter(back); } }
+      else if (TB.cur) { stash(); TB.cur = null; toEmpty(); try { window.SIMAN_HOME && SIMAN_HOME.refresh(true); } catch (_) {} }
+    } catch (e) { console.error(e); }
+    renderTabs();
   }
-  if (TB.cur !== back && back) { if (back.ed) { stash(); TB.cur = null; } else stash(); await enter(back); }
-  renderTabs();
   return out;
 }
 async function mergeAll() {
@@ -731,7 +750,7 @@ async function goHome() {
   if (!TB.cur) return false;
   if (isBusy() || TR.running) { toast('רגע, פעולה עדיין רצה'); return false; }
   const t = TB.cur;
-  await leave(); toEmpty(); homeFrom = t; renderTabs();
+  if (!(await leave())) return false; /* 6.10.14 */ toEmpty(); homeFrom = t; renderTabs();
   return true;
 }
 // 6.3.2: an editor tab that is neither open nor kept aside (its editor closed, or setting it aside failed) cannot

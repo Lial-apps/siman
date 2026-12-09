@@ -117,12 +117,14 @@ async function send(input, init, force) {
 }
 window.fetch = async function (input, init) {
   if (!guarded(input, init)) return orig(input, init);
+  /* 6.10.14: Request עם גוף נקרא פעם אחת: עותק לפני השליחה הראשונה, לניסיון השני */
+  let spare = null; try { if (input instanceof Request && !input.bodyUsed) spare = input.clone(); } catch (_) {}
   let r = await send(input, init, false);
   if (r.status === 401) {
     // the pass ran out or the server's secret changed: one new pass, one more try
     let code = '';
     try { code = ((await r.clone().json()).error || {}).code || ''; } catch (_) {}
-    if (code === 'PASS') { wr(PASS_KEY, null); r = await send(input, init, true); }
+    if (code === 'PASS') { wr(PASS_KEY, null); r = await send(spare || input, init, true); }
   }
   return r;
 };

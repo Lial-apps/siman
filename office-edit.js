@@ -372,25 +372,35 @@ async function xlsxToPages(bytes,progress){
       if(f.path&&zip.file(f.path)){const x=await zip.file(f.path).async('string');rtl=/<sheetView\b[^>]*rightToLeft="(1|true)"/.test(x);
         if(XC&&/<(\w+:)?drawing\b/.test(x))try{charts=XC.readSheet(getT,f.path,x,acc).charts.filter(c=>c.from);}catch(e){console.warn('charts',e);}}
       const rg=XLSX.utils.decode_range(ws['!ref']);
-      let chR=0,chC=0;for(const ch of charts){const t=ch.to||{c:ch.from.c+8,r:ch.from.r+15};chR=Math.max(chR,t.r);chC=Math.max(chC,t.c);}
-      const R1=Math.min(Math.max(rg.e.r,chR),rg.s.r+4999),C1=Math.min(Math.max(rg.e.c,chC),rg.s.c+79);
+      /* 6.10.14: הציור מתחיל מהשורה והעמודה הראשונות שבשימוש (תחילת !ref, או תחילת אזור ההדפסה אם הוגדר), ולא תמיד מ-A1.
+         בלי אזור הדפסה גם תרשים שמעל התוכן או משמאלו נכלל, כמו ב-Excel. תרשים שכולו מחוץ לטווח שמצויר לא מצויר ולא מרחיב את העמוד */
+      const chTo=ch=>ch.to||{c:ch.from.c+8,r:ch.from.r+15};
+      let pa=null;for(const n of (wb.Workbook&&wb.Workbook.Names)||[])if(n.Name==='_xlnm.Print_Area'&&n.Sheet===si&&n.Ref)try{const a=String(n.Ref).split(',')[0].replace(/^.*!/,'').replace(/\$/g,'');const d=XLSX.utils.decode_range(a.includes(':')?a:a+':'+a);if(d.s.r<0){d.s.r=0;d.e.r=1048575;}if(d.s.c<0){d.s.c=0;d.e.c=16383;}pa=d;}catch(e){}
+      const S=pa?{r:pa.s.r,c:pa.s.c}:{r:rg.s.r,c:rg.s.c};
+      if(!pa)for(const ch of charts){S.r=Math.min(S.r,ch.from.r);S.c=Math.min(S.c,ch.from.c);}
+      const E=pa?pa.e:{r:Infinity,c:Infinity};
+      charts=charts.filter(ch=>{const t=chTo(ch);return t.r>=S.r&&t.c>=S.c&&ch.from.r<=E.r&&ch.from.c<=E.c;});
+      let chR=0,chC=0;for(const ch of charts){const t=chTo(ch);chR=Math.max(chR,t.r);chC=Math.max(chC,t.c);}
+      const R1=Math.min(Math.max(rg.e.r,chR),S.r+4999,E.r),C1=Math.min(Math.max(rg.e.c,chC),S.c+79,E.c);
       // trim empty trailing rows / columns
-      let lastR=0,lastC=0;
-      for(const k in ws){if(k[0]==='!')continue;const a=XLSX.utils.decode_cell(k),c=ws[k];if(c&&(c.v!==undefined&&c.v!==''||c.s&&c.s.fgColor&&c.s.patternType==='solid')){if(a.r>lastR)lastR=a.r;if(a.c>lastC)lastC=a.c;}}
-      for(const m of ws['!merges']||[]){if(m.e.r>lastR)lastR=m.e.r;if(m.e.c>lastC)lastC=m.e.c;}
+      let lastR=S.r,lastC=S.c;const inkR=new Set();
+      for(const k in ws){if(k[0]==='!')continue;const a=XLSX.utils.decode_cell(k),c=ws[k];if(a.r<S.r||a.c<S.c||a.r>E.r||a.c>E.c)continue;if(c&&(c.v!==undefined&&c.v!==''||c.s&&c.s.fgColor&&c.s.patternType==='solid')){if(a.r>lastR)lastR=a.r;if(a.c>lastC)lastC=a.c;if(a.c<=C1)inkR.add(a.r);}}
+      for(const m of ws['!merges']||[]){if(m.s.r>E.r||m.s.c>E.c||m.e.r<S.r||m.e.c<S.c)continue;if(m.e.r>lastR)lastR=m.e.r;if(m.e.c>lastC)lastC=m.e.c;}
       // the page also takes in the charts that sit next to the table
-      for(const ch of charts){const t=ch.to||{c:ch.from.c+8,r:ch.from.r+15};lastR=Math.max(lastR,t.r);lastC=Math.max(lastC,t.c);}
-      const rN=Math.min(R1,lastR),cN=Math.min(C1,lastC);
+      for(const ch of charts){const t=chTo(ch);lastR=Math.max(lastR,t.r);lastC=Math.max(lastC,t.c);}
+      lastR=Math.min(lastR,E.r);lastC=Math.min(lastC,E.c);
+      const rN=Math.min(R1,lastR),cN=Math.min(C1,lastC),cS=S.c,rS=S.r;
       // 6.10.9: גיליון גדול מהתקרה (5,000 שורות / 80 עמודות) לא נחתך בשקט: הערה בראש העמוד הראשון שלו, וסימון במפה
-      const cut=lastR>R1||lastC>C1?`בגיליון "${wb.SheetNames[si]}" מוצגות רק ${lastR>R1?(R1+1).toLocaleString('he-IL')+' השורות הראשונות':''}${lastR>R1&&lastC>C1?' ו-':''}${lastC>C1?(C1+1)+' העמודות הראשונות':''}. את כל הגיליון רואים בעריכה או ב-Excel`:null;
-      if(cut)truncated.push({sheet:wb.SheetNames[si],rows:lastR+1,cols:lastC+1,shownRows:R1+1,shownCols:C1+1});
+      const cut=lastR>R1||lastC>C1?`בגיליון "${wb.SheetNames[si]}" מוצגות רק ${lastR>R1?(R1-rS+1).toLocaleString('he-IL')+' השורות הראשונות':''}${lastR>R1&&lastC>C1?' ו-':''}${lastC>C1?(C1-cS+1)+' העמודות הראשונות':''}. את כל הגיליון רואים בעריכה או ב-Excel`:null;
+      if(cut)truncated.push({sheet:wb.SheetNames[si],rows:lastR-rS+1,cols:lastC-cS+1,shownRows:R1-rS+1,shownCols:C1-cS+1});
       const cols=ws['!cols']||[],rows=ws['!rows']||[];
       const cw=[],rh=[];
       for(let c=0;c<=cN;c++){const d=cols[c]||{};cw.push(d.hidden?0:Math.round(d.wpx||(d.wch?d.wch*7+5:d.width?d.width*7+5:64)));}
       for(let r=0;r<=rN;r++){const d=rows[r]||{};rh.push(d.hidden?0:Math.round(d.hpx||(d.hpt?d.hpt*4/3:20)));}
       const colL=[0];cw.forEach(w=>colL.push(colL[colL.length-1]+w));
       const rowT=[0];rh.forEach(h=>rowT.push(rowT[rowT.length-1]+h));
-      const tableW=colL[colL.length-1];
+      /* 6.10.14: colL ו-rowT נשארים מ-A1 (המפה וההחזרה ל-Excel לפי המיקומים האלה), והטבלה עצמה מתחילה ב-x0 */
+      const x0=colL[cS],tableW=colL[colL.length-1]-x0;
       let pw=794,ph=1123;const M=38;
       if(tableW>pw-2*M){pw=1123;ph=794;}
       const scale=Math.min(1,(pw-2*M)/tableW);
@@ -398,24 +408,28 @@ async function xlsxToPages(bytes,progress){
       // merges
       const cover=new Map();
       for(const m of ws['!merges']||[]){for(let r=m.s.r;r<=m.e.r;r++)for(let c=m.s.c;c<=m.e.c;c++)cover.set(r+','+c,m);}
-      let r0=0;
+      let r0=rS,first=true;
       while(r0<=rN){
         let r1=r0,h=0;
         while(r1<=rN&&(h+rh[r1]<=usableH||r1===r0)){h+=rh[r1];r1++;}
         // a chart is not cut between two pages when it fits on one
         for(const ch of charts){const t=ch.to;if(t&&ch.from.r>r0&&ch.from.r<r1&&t.r>=r1&&rowT[Math.min(t.r,rN+1)]-rowT[ch.from.r]<=usableH)r1=ch.from.r;}
+        /* 6.10.14: עמוד שאין בשורות שלו ערך, מילוי או תחילת תרשים לא נוצר. גבולות מהקובץ לא מצוירים כאן (כל תא מקבל קו רשת אפור), אז עמוד שיש בו רק גבולות נראה ריק בדיוק כמוהו */
+        let ink=charts.some(ch=>{const cr=Math.max(ch.from.r,rS);return cr>=r0&&cr<r1;});
+        for(let r=r0;r<r1&&!ink;r++)ink=inkR.has(r);
+        if(!ink){r0=r1;continue;}
         progress&&progress(`מכין את הגיליון "${wb.SheetNames[si]}"…`);
         // one table per page
         const t=document.createElement('table');t.dir=rtl?'rtl':'ltr';
         Object.assign(t.style,{borderCollapse:'collapse',tableLayout:'fixed',width:tableW+'px',font:'14.5px Calibri, Arial, "SF-heebo", sans-serif',background:'#fff'});
-        const cg=document.createElement('colgroup');cw.forEach(w=>{const c=document.createElement('col');c.style.width=w+'px';cg.append(c);});t.append(cg);
+        const cg=document.createElement('colgroup');cw.slice(cS).forEach(w=>{const c=document.createElement('col');c.style.width=w+'px';cg.append(c);});t.append(cg);
         for(let r=r0;r<r1;r++){
           const tr=document.createElement('tr');tr.style.height=rh[r]+'px';
-          for(let c=0;c<=cN;c++){
+          for(let c=cS;c<=cN;c++){
             const m=cover.get(r+','+c);
-            if(m){const top=Math.max(m.s.r,r0);if(!(r===top&&c===m.s.c))continue;}
+            if(m){const top=Math.max(m.s.r,r0);if(!(r===top&&c===Math.max(m.s.c,cS)))continue;}
             const td=document.createElement('td');
-            if(m){const top=Math.max(m.s.r,r0);td.rowSpan=Math.min(m.e.r,r1-1)-top+1;td.colSpan=m.e.c-m.s.c+1;}
+            if(m){const top=Math.max(m.s.r,r0);td.rowSpan=Math.min(m.e.r,r1-1)-top+1;td.colSpan=Math.min(m.e.c,cN)-Math.max(m.s.c,cS)+1;}
             const ref=XLSX.utils.encode_cell(m?{r:m.s.r,c:m.s.c}:{r,c});const cell=ws[ref];
             Object.assign(td.style,{border:'1px solid #D9D9D9',padding:'0 3px',overflow:'hidden',whiteSpace:'nowrap',height:rh[r]+'px',maxHeight:rh[r]+'px',lineHeight:'1.2',verticalAlign:'bottom'});
             if(rh[r]===0||cw[c]===0){td.style.padding='0';td.style.border='0';}
@@ -438,22 +452,23 @@ async function xlsxToPages(bytes,progress){
         const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);
         const left=rtl?pw-M-tableW*scale:M;
         g.drawImage(cv,Math.round(left*2),M*2,Math.round(tableW*scale*2),Math.round(t.offsetHeight*scale*2));
-        if(cut&&r0===0){g.save();g.font='bold 20px Arial, sans-serif';g.fillStyle='#C00000';g.direction='rtl';g.textAlign='right';g.fillText(cut,pw*2-M*2,M*2-22,pw*2-M*4);g.restore();}
+        if(cut&&first){g.save();g.font='bold 20px Arial, sans-serif';g.fillStyle='#C00000';g.direction='rtl';g.textAlign='right';g.fillText(cut,pw*2-M*2,M*2-22,pw*2-M*4);g.restore();}
         for(const ch of charts){
-          if(ch.from.r<r0||ch.from.r>=r1)continue;
+          if(Math.max(ch.from.r,rS)<r0||Math.max(ch.from.r,rS)>=r1)continue;
           try{
             const X0=(colL[Math.min(ch.from.c,cN+1)]||0)+ch.from.co,Y0=rowT[ch.from.r]+ch.from.ro;
             let w,hh;if(ch.to){w=(colL[Math.min(ch.to.c,cN+1)]||0)+ch.to.co-X0;hh=(rowT[Math.min(ch.to.r,rN+1)]||0)+ch.to.ro-Y0;}else if(ch.ext){w=ch.ext.w;hh=ch.ext.h;}else continue;
             if(w<20||hh<20)continue;
-            const sx=rtl?left+(tableW-X0-w)*scale:left+X0*scale,sy=M+(Y0-rowT[r0])*scale;
+            const sx=rtl?left+(tableW-(X0-x0)-w)*scale:left+(X0-x0)*scale,sy=M+(Y0-rowT[r0])*scale;
             const svg=XC.svg(ch.model,w,hh,cellsOf,{pxW:Math.round(w*scale*2),pxH:Math.round(hh*scale*2),acc});
             const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));
             try{const im=new Image();im.src=url;await im.decode();g.drawImage(im,Math.round(sx*2),Math.round(sy*2),Math.round(w*scale*2),Math.round(hh*scale*2));}finally{URL.revokeObjectURL(url);}
           }catch(e){console.warn('chart',e);}
         }
         pages.push({canvas:c,w:pw,h:ph});
-        mp.push({w:pw,h:ph,sheet:si,path:f.path,r0,left,top:M,scale,tableW,rtl,colL,rowT:rowT.slice(0)});
-        r0=r1;
+        /* 6.10.14: x0 = קצה העמודה הראשונה שמצוירת; rowT משותף לכל העמודים (לא משתנה), בלי עותק לכל עמוד */
+        mp.push({w:pw,h:ph,sheet:si,path:f.path,r0,left,top:M,scale,tableW,x0,rtl,colL,rowT});
+        r0=r1;first=false;
       }
     }
   }finally{host.remove();}
@@ -645,7 +660,8 @@ async function intoBlank(zip,relsPath,R,bodyP,pm,it,yy,id){
 /* ------------------------------------------------------------ Excel export */
 function cellAt(pm,px,py,w){
   // page px → logical sheet position (column A's edge is on the right in RTL sheets)
-  const lx=pm.rtl?(pm.left+pm.tableW*pm.scale-(px+w))/pm.scale:(px-pm.left)/pm.scale;
+  /* 6.10.14: + x0, כי הטבלה בעמוד מתחילה בעמודה הראשונה שבשימוש ולא ב-A */
+  const lx=(pm.rtl?(pm.left+pm.tableW*pm.scale-(px+w))/pm.scale:(px-pm.left)/pm.scale)+(pm.x0||0);
   const ly=pm.rowT[pm.r0]+(py-pm.top)/pm.scale;
   const L=pm.colL,T=pm.rowT;
   let c=0;while(c<L.length-2&&L[c+1]<=lx)c++;

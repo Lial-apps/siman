@@ -739,7 +739,7 @@ function sigInto(t) {
   if (sigs.length) { if (t.ann) dropAnn(t); imgAt(t, sigs[0].src, sigs[0].ratio, true); return true; }
   F.sigFor = t; openSig(); return false;
 }
-function dropAnn(t) { const a = annOf(t); t.ann = null; if (a && typeof removeAnn === 'function') removeAnn(a.id); }
+function dropAnn(t) { const a = annOf(t); if (a) t.was = a.id; t.ann = null; /* 6.10.14: ל-Ctrl+Z */ if (a && typeof removeAnn === 'function') removeAnn(a.id); }
 
 function act(t) {
   if (F.doc !== S.doc || !F.list.includes(t)) return;   // a place of a file that is no longer the one on screen
@@ -854,6 +854,8 @@ function openPanel(t) {
   setTimeout(() => show(t), 30);
 }
 function sync() {
+  /* 6.10.14: בחלון שבין מעבר לשונית ל-ensure, F.cur שייך לקובץ הקודם: לא מחפשים את המזהה שלו בהערות של הקובץ החדש */
+  if (F.doc !== S.doc) return;
   const t = F.cur, a = t && annOf(t); if (!a || a.type !== 'text') return;
   a.text = ta.value; setDirty(true); fit(a);
   const tx = (S.pages[a.page] ? S.pages[a.page].tl : document).querySelector(`.tw[data-id="${a.id}"] .tx`); if (tx && tx.textContent !== a.text) tx.textContent = a.text;
@@ -887,6 +889,8 @@ function prev() {
   closePanel(true); act(F.list[i - 1]);
 }
 function closePanel(keepCur) {
+  /* 6.10.14: אותו חלון: סוגרים בלי לגעת בהערות של הקובץ החדש */
+  if (F.doc !== S.doc) { pnl.hidden = true; F.cur = null; document.body.classList.remove('fz-filling'); if (!keepCur && document.activeElement === ta) ta.blur(); bar(); return; }
   const t = F.cur; remember(t); pnl.hidden = true; F.cur = null; document.body.classList.remove('fz-filling');
   if (t) { const a = annOf(t); if (a && a.type === 'text' && !String(a.text || '').trim()) { const k = S.anns.indexOf(a); if (k >= 0) { S.anns.splice(k, 1); if (S.hist.length === t.hist + 1) S.hist.pop(); } t.ann = null; drawAnns(S.pages[t.page]); } paint(S.pages[t.page]); }
   if (!keepCur && document.activeElement === ta) ta.blur();
@@ -1024,7 +1028,8 @@ function undoAuto() {
   // 6.10.13: הביטול נרשם כשינוי בקובץ (לפני: אחרי שמירה הקובץ נשאר "שמור" עם המילוי שבוטל, ו-Ctrl+Z החזיר רק חלק מהמילוי)
   if (typeof snapshot === 'function') snapshot();
   S.anns = S.anns.filter(a => !set.has(a.id));
-  F.list.forEach(t => { if (set.has(t.ann)) t.ann = null; });
+  /* 6.10.14: זוכרים איזו הערה הייתה במקום, כדי ש-Ctrl+Z שמחזיר אותה יחבר אותה שוב למקום */
+  F.list.forEach(t => { if (set.has(t.ann)) { t.was = t.ann; t.ann = null; } });
   AUTO = null; S.pages.forEach(P => { drawAnns(P); paint(P); }); bar(); hideUndo();
   toast('המילוי האוטומטי בוטל');
 }
@@ -1215,7 +1220,8 @@ if (typeof _place === 'function') window.startPlace = function (src, ratio, wPt,
   return _place.apply(this, arguments);
 };
 const _undo = window.undo;
-if (typeof _undo === 'function') window.undo = function () { const r = _undo.apply(this, arguments); if (F.cur && !annOf(F.cur)) { pnl.hidden = true; F.cur = null; document.body.classList.remove("fz-filling"); } paintAll(); bar(); return r; };
+/* 6.10.14: אחרי ביטול, מקום שההערה שלו חזרה (מילוי אוטומטי שבוטל ואז הוחזר) מתחבר אליה שוב */
+if (typeof _undo === 'function') window.undo = function () { const r = _undo.apply(this, arguments); if (F.doc === S.doc) for (const t of F.list) if (!annOf(t) && t.was && S.anns.some(a => a.id === t.was)) t.ann = t.was; if (F.cur && !annOf(F.cur)) { pnl.hidden = true; F.cur = null; document.body.classList.remove("fz-filling"); } paintAll(); bar(); return r; };
 // typing straight on the page grows the box too
 document.addEventListener('input', e => {
   const tw = e.target.closest && e.target.closest('.tw'); if (!tw) return;

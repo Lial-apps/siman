@@ -1,5 +1,5 @@
 // סימן — service worker: works offline, picks up new versions automatically
-const CACHE = 'siman-v165'; // 6.10.13 — תיקון טבלאות במצגות, ותיקוני ההמשך: Excel, Word, PowerPoint, הקלטה, סריקה, לשוניות, טיוטות, שרתים
+const CACHE = 'siman-v166'; // 6.10.14 — סגירת הפתוחים: גזירה ב-Excel, הדפסה, תאריכי 1900, שמירה אחרי איחוד, לשוניות, טיוטות, קובצי Office
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './pdf.min.js', './pdf.worker.min.js',
   './pdf-lib.min.js', './fontkit.umd.min.js', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './jszip.min.js', './pptxgen.min.js', './office.js', './office-edit.js', './word-editor.js', './excel-editor.js', './docx-preview.min.js', './html2canvas.min.js', './xlsx.mini.min.js', './font-secular-he.woff2', './font-secular-lat.woff2', './send.js', './siman-plus.js', './siman-guard.js', './siman-media.js', './ppt-editor.js', './office-ai.js', './office-translate.js', './a11y.js', './admin-panel.js', './font-rubik-400.ttf', './font-rubik-700.ttf', './font-alef-400.ttf', './font-alef-700.ttf', './siman-phone.css', './siman-phone.js', './siman-voice.js', './siman-asr-worker.js', './transformers.min.js', './siman-back.js', './siman-v7.css', './siman-v7.js', './siman-scan.js', './siman-merge.js', './siman-ux.js', './siman-nb.css', './siman-nb.js', './siman-ink.css', './siman-ink.js', './font-amatic-he.woff2', './font-amatic-lat.woff2', './font-amatic-cyr.woff2', './font-assistant-he.woff2', './font-assistant-lat.woff2', './siman-fill.js', './siman-pro.js', './siman-convert.js', './siman-home.js', './xl-charts.js'];
 
@@ -70,7 +70,9 @@ self.addEventListener('fetch', e => {
   if (isPage) {
     // newest page when online, cached page when offline. Only the app itself is kept as the app page:
     // other pages (like sign.html, opened from a link) are kept under their own address
-    const isApp = /\/(index\.html)?$/.test(path);
+    /* 6.10.14: רק הכתובת של האפליקציה עצמה (ולא כל תיקייה שמסתיימת ב-/) נשמרת כדף האפליקציה. קודם דף בתיקייה, כמו siman-demo.mp4/, נשמר במקום index.html */
+    const root = new URL(self.registration.scope).pathname;
+    const isApp = path === root || path === root + 'index.html';
     // 6.10.12: גם כאן, בשגיאה מהשרת מוצג הדף השמור אם יש
     e.respondWith(fresh(req, isApp ? './index.html' : req, e).then(r => { if (r.ok) { const copy = r.clone(); e.waitUntil(caches.open(CACHE).then(c => c.put(isApp ? './index.html' : req, copy))); } if (r.status < 400) return r; return (isApp ? caches.match('./index.html') : caches.match(req)).then(h => h || r); })
       .catch(() => isApp ? caches.match('./index.html') : caches.match(req)));

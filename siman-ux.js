@@ -118,8 +118,23 @@ const css=document.createElement('style');css.textContent=`
 /* ------------------------------------------------------------ 1. autosave + resume (PDF) */
 // 6.10.7: טיוטה נפרדת לכל קובץ ('draft:pdf:'+שם). קודם הייתה אחת: פתיחת קובץ שני מחקה את הטיוטה של הראשון.
 // המפתח הישן 'draft:pdf' עוד נקרא פעם אחת (מוצע לשחזור ונמחק אחרי שחזור או ויתור)
-const DRAFT='draft:pdf',dkey=n=>DRAFT+':'+n;let saveT=null,suppress=false,dirtyDoc=null,dirtyName='',redoSync=null;
-window.SIMAN_DRAFT_DEL=n=>DB.del(dkey(n)); // 6.10.7: לשונית שנסגרה בלי שמירה (siman-plus.js)
+const DRAFT='draft:pdf',dkey=n=>DRAFT+':'+n;let saveT=null,suppress=false,dirtyDoc=null,dirtyKey='',redoSync=null;
+/* 6.10.14: המפתח ייחודי לכל לשונית פתוחה ('draft:pdf:'+שם+'#'+מזהה הלשונית): שני קבצים פתוחים באותו שם דרסו זה את הטיוטה של זה.
+   בלי לשוניות: המפתח הישן לפי השם. טיוטות ישנות (לפי שם בלבד) עדיין מוצעות, ואחרי שחזור עוברות למפתח החדש */
+const TABID=new WeakMap();
+const tabKey=t=>{if(!TABID.has(t))TABID.set(t,Date.now().toString(36)+Math.random().toString(36).slice(2,6));return TABID.get(t);};
+const OPENK=new Map(); /* מפתח -> לשונית */
+const curKey=()=>{const tb=window.SIMAN_TABS,t=tb&&tb.TB.cur;if(!t||t.ed)return dkey(S.name);const k=dkey(S.name)+'#'+tabKey(t);OPENK.set(k,t);return k;};
+window.SIMAN_DRAFT_DEL=(n,tab)=>{ /* 6.10.7: לשונית שנסגרה בלי שמירה (siman-plus.js) */
+  /* 6.10.14: כשהלשונית עצמה נמסרת, נמחקת בדיוק הטיוטה שלה */
+  if(tab&&TABID.has(tab)){const k=dkey(n)+"#"+TABID.get(tab);OPENK.delete(k);DB.del(k);return DB.del(dkey(n));}
+  /* 6.10.14: מקבלים רק שם. נמחקות הטיוטות של לשוניות בשם הזה שכבר הוצאו מהרשימה (סגירת הכל), ושל הלשונית היחידה בשם הזה
+     שעדיין ברשימה ויש בה שינויים (סגירת לשונית אחת). אם יש כמה כאלה לא ברור איזו נסגרת, והטיוטות שלהן נשארות */
+  try{const tb=window.SIMAN_TABS,list=tb?tb.TB.list:[],c=[...OPENK].filter(([k])=>k.startsWith(dkey(n)+'#'));
+    const live=c.filter(([,t])=>{if(!list.includes(t))return false;try{return !!tb.tabInfo(t).dirty;}catch(_){return false;}});
+    for(const [k,t] of c)if(!list.includes(t)||live.length===1&&live[0][1]===t){OPENK.delete(k);DB.del(k);}
+    if(live.length>1)return Promise.resolve();}catch(_){}
+  return DB.del(dkey(n));};
 async function saveDraft(){
   if(typeof S==='undefined'||!S.doc||!S.bytes||S.office||!S.dirty)return;
   if(S.bytes.length>MAX_FILE)return;
@@ -128,7 +143,7 @@ async function saveDraft(){
   // 6.8: in the saved text the id is written as the six characters \u0001 (JSON), not as the sign itself: nothing
   // matched, so a restored draft came back without its signatures and pictures
   const big={};try{for(const m of anns.matchAll(/"\\u0001(b\d+)"/g)){const k='\u0001'+m[1],v=BIG.get(k);if(v)big[k]=v;}}catch(_){}
-  await DB.set(dkey(S.name),{name:S.name,bytes:S.bytes,anns,big,time:Date.now()});
+  await DB.set(curKey(),{ /* 6.10.14: מפתח לפי לשונית */name:S.name,bytes:S.bytes,anns,big,time:Date.now()});
 }
 function schedule(){clearTimeout(saveT);saveT=setTimeout(saveDraft,2500);}
 /* 6.10.13: מעבר לשונית שומר מיד את הטיוטה של הקובץ הנוכחי (siman-plus קורא לזה ב-stash) */
@@ -137,8 +152,8 @@ function hookDirty(){
   if(typeof setDirty!=='function')return;const orig=setDirty;
   // 6.10.7: נמחקת רק הטיוטה של הקובץ שנשמר. פתיחת קובץ אחר (S.doc אחר) לא מוחקת כלום
   window.setDirty=function(v){orig(v);if(redoSync)redoSync();if(suppress)return; // 6.10.9: כפתור "בצע שוב"
-    if(v){dirtyDoc=S.doc;dirtyName=S.name;schedule();}
-    else{clearTimeout(saveT);if(dirtyDoc&&S.doc===dirtyDoc)DB.del(dkey(dirtyName));dirtyDoc=null;}};
+    if(v){dirtyDoc=S.doc;dirtyKey=curKey();schedule();} /* 6.10.14: המפתח של הלשונית */
+    else{clearTimeout(saveT);if(dirtyDoc&&S.doc===dirtyDoc)DB.del(dirtyKey);dirtyDoc=null;}};
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden'&&typeof S!=='undefined'&&S.dirty){clearTimeout(saveT);saveDraft();}});
   addEventListener('pagehide',()=>{if(typeof S!=='undefined'&&S.dirty)saveDraft();});
 }
@@ -170,7 +185,7 @@ async function resume(d){
     S.anns=histParse(d.anns||'[]');let mx=0;for(const a of S.anns)if(a.id>mx)mx=a.id;S.nextId=Math.max(S.nextId||1,mx+1);
     S.pages.forEach(P=>{try{drawAnns(P);}catch(_){}});
     suppress=false;setDirty(true);toast(L().restored);
-    if(d.key&&d.key!==dkey(S.name)){clearTimeout(saveT);saveDraft().then(()=>DB.del(d.key));} // 6.10.7: מפתח ישן: הטיוטה עוברת למפתח של הקובץ
+    if(d.key&&d.key!==curKey()){clearTimeout(saveT);saveDraft().then(()=>DB.del(d.key));} /* 6.10.7, 6.10.14: מפתח ישן (או של לשונית קודמת): הטיוטה עוברת למפתח של הלשונית */
   }catch(e){suppress=false;console.error(e);}
 }
 
@@ -247,6 +262,8 @@ function moreMenu(){
     document.body.append(pop);b.setAttribute('aria-expanded','true');
     setTimeout(()=>document.addEventListener('click',closePop,{once:true}),0);};
   addEventListener('keydown',e=>{if(e.key==='Escape')closePop();});
+  /* 6.10.14: לתפריט יש עיצוב רק עד 720px: סיבוב המסך או הרחבת החלון מעבר לזה סוגרים אותו (אחרת הוצג בלי עיצוב) */
+  try{const mq=matchMedia('(max-width:720px)'),f=()=>{if(!mq.matches)closePop();};if(mq.addEventListener)mq.addEventListener('change',f);else mq.addListener(f);}catch(_){}
 }
 
 /* ------------------------------------------------------------ 5. Word on a phone: phone view by default */

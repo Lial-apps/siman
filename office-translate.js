@@ -169,7 +169,13 @@ async function translateBytes(kind, bytes, target, progress, stop, via) {
   if (!window.JSZip && typeof loadScript === 'function') await loadScript('jszip.min.js');
   if (!window.JSZip) throw new Error('ספריית הקבצים לא נטענה');
   const zip = await JSZip.loadAsync(bytes);
-  const names = Object.keys(zip.files).filter(PARTS[kind]).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  /* 6.10.14: החלק הראשי לפי _rels/.rels (קשר officeDocument); קובץ שבו הוא לא word/document.xml תורגם קודם רק בכותרות */
+  let mainP = null;
+  try {
+    const rf = zip.file('_rels/.rels'); const rd = rf && new DOMParser().parseFromString(await rf.async('string'), 'application/xml');
+    if (rd) for (const r of rd.getElementsByTagName('Relationship')) if (/\/officeDocument$/.test(r.getAttribute('Type') || '') && r.getAttribute('TargetMode') !== 'External') { mainP = (r.getAttribute('Target') || '').replace(/^(\.?\/)+/, ''); break; }
+  } catch (e) { mainP = null; }
+  const names = Object.keys(zip.files).filter(n => PARTS[kind](n) || (kind === 'docx' && n === mainP && /\.xml$/.test(n) && !zip.files[n].dir)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
   const docs = [], all = [];
   for (const n of names) {
     const x = await zip.file(n).async('string');

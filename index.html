@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.13">סימן</b><span class="ver">6.10.13</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.14">סימן</b><span class="ver">6.10.14</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -2038,7 +2038,21 @@ const BIG=new Map(),BIG_ID=new Map();let bigN=0;
 function histStr(){return JSON.stringify(S.anns,(k,v)=>{if(k==='_style')return undefined;
   if(typeof v==='string'&&v.length>1500){let id=BIG_ID.get(v);if(!id){id='\u0001b'+(++bigN);BIG_ID.set(v,id);BIG.set(id,v);}return id;}return v;});}
 function histParse(t){return JSON.parse(t,(k,v)=>typeof v==='string'&&v.charCodeAt(0)===1&&BIG.has(v)?BIG.get(v):v);}
-function snapshot(){S.hist.push(histStr());if(S.hist.length>200)S.hist.shift();S.redo=[];setDirty(true);}
+/* 6.10.14: ניקוי BIG/BIG_ID: נשארים רק מזהים שמופיעים בהיסטוריה (ביטול / בצע שוב) או בסימונים של לשונית כלשהי, כולל לשוניות בצד (siman-plus.js).
+   נקרא אחרי קיצור ההיסטוריה, אחרי שינוי עמודים ואחרי סגירת לשונית. אם משהו לא נקרא, לא מוחקים כלום */
+let bigT=0;
+function bigGC(){
+  clearTimeout(bigT);if(!BIG.size)return;
+  const keep=new Set(),scan=a=>{for(const s of a||[])if(typeof s==='string')for(const m of s.matchAll(/\\u0001(b\d+)/g))keep.add('\u0001'+m[1]);};
+  const annsIds=anns=>JSON.stringify(anns||[],(k,v)=>{if(typeof v==='string'&&v.length>1500){const id=BIG_ID.get(v);if(id)keep.add(id);}return v;});
+  try{
+    scan(S.hist);scan(S.redo);annsIds(S.anns);
+    const tb=window.SIMAN_TABS;if(tb)for(const t of tb.TB.list){const d=t.data;if(!d||t.ed)continue;scan(d.hist);scan(d.redo);annsIds(d.anns);}
+  }catch(e){console.warn('bigGC',e);return;}
+  for(const [id,v] of [...BIG])if(!keep.has(id)){BIG.delete(id);if(BIG_ID.get(v)===id)BIG_ID.delete(v);}
+}
+const bigLater=()=>{clearTimeout(bigT);bigT=setTimeout(bigGC,3000);};
+function snapshot(){S.hist.push(histStr());if(S.hist.length>200){S.hist.shift();bigLater();}if(S.redo.length)bigLater();S.redo=[];setDirty(true);}
 function undo(){
   if(!S.hist.length){toast('אין מה לבטל');return;}
   S.redo.push(histStr());S.anns=histParse(S.hist.pop());S.pages.forEach(drawAnns);setDirty(true);
@@ -2436,19 +2450,22 @@ async function applyFormValues(doc){
       const f=form.getFieldMaybe(w.fieldName);if(!f)continue;
       try{
         const k=f.constructor.name,val=v.value;
-        if(f instanceof PDFLib.PDFTextField){f.setText(val==null?'':String(val));changed++;}
-        else if(f instanceof PDFLib.PDFCheckBox){val?f.check():f.uncheck();changed++;}
-        else if(f instanceof PDFLib.PDFRadioGroup){if(val===true&&w.buttonValue){f.select(String(w.buttonValue));changed++;}}
-        else if(f instanceof PDFLib.PDFDropdown||f instanceof PDFLib.PDFOptionList){const arr=Array.isArray(val)?val:[val];if(arr.length&&arr[0]!=null){f.select(arr.map(String));changed++;}}
+        /* 6.10.14: רק שדה שהערך שלו באמת השתנה נכתב מחדש (ומקבל מראה חדש באלף). שדה שלא נגעו בו שומר על המראה המקורי */
+        if(f instanceof PDFLib.PDFTextField){const nv=val==null?'':String(val);if((f.getText()||'')!==nv){f.setText(nv);changed++;}}
+        else if(f instanceof PDFLib.PDFCheckBox){if(!!val!==f.isChecked()){val?f.check():f.uncheck();changed++;}}
+        else if(f instanceof PDFLib.PDFRadioGroup){if(val===true&&w.buttonValue&&f.getSelected()!==String(w.buttonValue)){f.select(String(w.buttonValue));changed++;}}
+        else if(f instanceof PDFLib.PDFDropdown||f instanceof PDFLib.PDFOptionList){const arr=Array.isArray(val)?val:[val];if(arr.length&&arr[0]!=null&&arr.map(String).join('\u0000')!==f.getSelected().join('\u0000')){f.select(arr.map(String));changed++;}}
       }catch(e){console.warn('field',w.fieldName,e);}
     }
   }
-  if(changed){
+  /* 6.10.14: מראה חדש רק לשדות שצריכים (שהשתנו, או שאין להם מראה בכלל, שאחרת pdf-lib יצייר ב-Helvetica בשמירה) */
+  let need=[];try{need=form.getFields().filter(f=>{try{return f.needsAppearancesUpdate();}catch(_){return false;}});}catch(_){}
+  if(need.length){
     try{
       doc.registerFontkit(fontkit);const hf=await doc.embedFont(await alefBytes(false),{subset:true});
       form.updateFieldAppearances(hf);
       // Hebrew text fields: keep the real value, but draw it right-aligned in correct visual order
-      for(const f of form.getFields()){
+      for(const f of need){
         if(!(f instanceof PDFLib.PDFTextField))continue;const val=f.getText()||'';if(!RE_R.test(val))continue;
         const shown=val.split('\n').map(pdfVisual).join('\n');
         const proxy=new Proxy(f,{get:(t,k)=>k==='getText'?()=>shown:k==='getAlignment'?()=>PDFLib.TextAlignment.Right:(typeof t[k]==='function'?t[k].bind(t):t[k])});
@@ -2495,7 +2512,13 @@ function removeTextInRects(L,doc,pageIndex,rects,zone){
           if(w){const a=w.asArray();for(let i=0;i<a.length;){const c=num(a[i]);const nx=lookup(a[i+1]);
             if(nx instanceof PDFArray){nx.asArray().forEach((v,k)=>W.set(c+k,num(v)));i+=2;}else{const c2=num(a[i+1]),v=num(a[i+2]);for(let k=c;k<=c2;k++)W.set(k,v);i+=3;}}}
           if(enc==='/Identity-H')info={two:true,w:c=>W.has(c)?W.get(c):dw};
-        }else if(sub!=='/Type3'){
+        }else if(sub==='/Type3'){
+          /* 6.10.14: גופן Type3: הרוחב הוא Widths כפול FontMatrix (לא חלקי 1000). כשהמטריצה פשוטה (בלי סיבוב), מודדים אות-אות כמו בגופן רגיל, והאותיות שמחוץ למלבן נשארות. אחרת: כמו קודם (מוסתר) */
+          const ws=lookup(f.get(PDFName.of('Widths'))),fm=lookup(f.get(PDFName.of('FontMatrix')));
+          const m=fm instanceof PDFArray&&fm.size()===6?fm.asArray().map(num):null;
+          if(ws&&m&&m[0]>0&&Math.abs(m[1])<1e-9&&Math.abs(m[2])<1e-9){const fc=num(f.get(PDFName.of('FirstChar')));const arr=ws.asArray().map(num);
+            info={two:false,w:c=>(c>=fc&&c<fc+arr.length)?arr[c-fc]*m[0]*1000:0};}
+        }else{
           const ws=lookup(f.get(PDFName.of('Widths')));
           const base=String(f.get(PDFName.of('BaseFont'))||'').replace(/^\//,'');
           const STD=['Courier','Courier-Bold','Courier-Oblique','Courier-BoldOblique','Helvetica','Helvetica-Bold','Helvetica-Oblique','Helvetica-BoldOblique','Times-Roman','Times-Bold','Times-Italic','Times-BoldItalic','Symbol','ZapfDingbats'];
@@ -2871,6 +2894,8 @@ const removalNote=()=>{const R=S.lastRemoval;if(!R)return '';let t='';
 let saving=false; // 6.10.7: שמירה אחת בכל פעם (Ctrl+S פעמיים)
 /* 6.10.11: קבצים מוצפנים בדיסק שלא כותבים עליהם (נשמר במקומם עותק מתמונות), והעותקים שנשמרו כך. נשמרים לפי ה-handle ולא ב-S, כי הלשוניות (siman-plus.js) מחליפות את S.handle בין קבצים */
 const LOCKED_SRC=new WeakSet(),RASTER_COPY=new WeakSet();
+/* 6.10.14: קובץ שאוחדו אליו קבצים אחרים: השמירה הראשונה לא דורסת את המקור אלא מציעה "... - מאוחד.pdf" */
+const MERGED_SRC=new WeakSet();
 async function savePdf(saveAs,asPdf){
   if(!S.bytes||saving||!$('busy').classList.contains('hidden'))return; // 6.10.12: לא מתחילים שמירה בזמן שפעולה אחרת רצה
   if(S.office&&!asPdf){openFmt(saveAs);return;}
@@ -2882,7 +2907,9 @@ async function savePdf(saveAs,asPdf){
     /* 6.10.11: קובץ מוצפן שנבנה מחדש מתמונות (בשמירה, או אחרי סיבוב/הזזה של עמודים) לא נכתב לעולם על הקובץ המקורי בדיסק: נשמר עותק בשם "... - ערוך.pdf". מותר לכתוב רק על עותק כזה שכבר נשמר */
     const raster=!!S.handle&&(LOCKED_SRC.has(S.handle)||(S.lastRemoval&&S.lastRemoval.locked&&!RASTER_COPY.has(S.handle)));
     if(raster&&FS&&S.handle&&!saveAs)toast('הקובץ המקורי נעול בהצפנה, ולכן העותק השמור נבנה מתמונות של העמודים. כדי לא לדרוס את המקור, הוא נשמר כקובץ חדש');
-    if(FS&&S.handle&&!saveAs&&!raster){
+    const merged=!raster&&!!S.handle&&MERGED_SRC.has(S.handle); /* 6.10.14 */
+    if(merged&&FS&&!saveAs)toast('אוחדו לכאן קבצים אחרים, ולכן כדי לא לדרוס את הקובץ המקורי, המסמך המאוחד נשמר כקובץ חדש');
+    if(FS&&S.handle&&!saveAs&&!raster&&!merged){
       try{await writeHandle(S.handle,out);setDirty(false);toast('נשמר: '+S.name+removalNote());return;}
       catch(e){
         if(isLocked(e)){locked=true;toast(LOCKED_MSG);}
@@ -2892,7 +2919,7 @@ async function savePdf(saveAs,asPdf){
       }
     }
     busy(false); // 6.10.7: המסך נשאר חסום עד סוף הכתיבה לקובץ; נפתח רק לפני חלון השמירה
-    const name=!raster&&((S.handle&&!locked)||stale)?S.name:S.name.replace(/\.pdf$/i,'')+(S.office?' - חתום.pdf':' - ערוך.pdf');
+    const name=merged?S.name.replace(/\.pdf$/i,'')+' - מאוחד.pdf':!raster&&((S.handle&&!locked)||stale)?S.name:S.name.replace(/\.pdf$/i,'')+(S.office?' - חתום.pdf':' - ערוך.pdf');
     const r=await saveBytes(name,out,'pdf');
     if(r){if(r.handle){S.handle=r.handle;S.name=r.handle.name;if(raster||S.lastRemoval.locked)RASTER_COPY.add(r.handle);$('fname').textContent=dispName(S.name);}setDirty(false);toast((raster&&r.handle&&!locked?'הקובץ המקורי מוצפן, ולכן נשמר עותק חדש: '+dispName(r.handle.name):locked?'הקובץ המקורי פתוח בתוכנה אחרת, לכן נשמר בשם חדש: '+dispName(r.handle?r.handle.name:name):r.handle?'נשמר: '+dispName(r.handle.name):'הקובץ נשמר')+removalNote());}
   }catch(e){if(e&&e.name==='AbortError')return;console.error(e);toast('השמירה נכשלה: '+(e.message||e));}
@@ -4675,11 +4702,12 @@ async function rebuild(order,extra){
     if(S.office)S.office.map.pages=order.map(o=>o.src===0&&!o.rot?S.office.map.pages[o.i]:null);
     snapshot();
     S.anns=S.anns.filter(a=>map.has(a.page)).map(a=>({...a,page:map.get(a.page)}));
-    S.hist=[];S.redo=[]; // page changes are not undoable; keep history consistent
+    S.hist=[];S.redo=[];bigLater(); /* 6.10.14: ההיסטוריה נמחקה, תמונות שרק היא החזיקה משתחררות */ // page changes are not undoable; keep history consistent
     const keepTop=$('desk').scrollTop;
     const doc=await pdfjs.getDocument({data:bytes.slice(),isEvalSupported:false}).promise;
     if(S.doc)S.doc.destroy();
     S.doc=doc;S.bytes=new Uint8Array(bytes);setDirty(true);S.hasForm=false;
+    if(extra.length&&S.handle)MERGED_SRC.add(S.handle); /* 6.10.14: אוחדו קבצים: השמירה הבאה לא תכתוב על הקובץ המקורי */
     const oldPages=S.pages;
     const z=S.zoom;await buildPages();S.zoom=z;
     // 6.6.1: text found by OCR stays with its page (before, deleting or moving one page meant reading them all again)

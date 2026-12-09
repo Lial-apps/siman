@@ -128,6 +128,49 @@ const OFFICE = (() => {
   const decXml = b => !b || b.length < 2 ? dec.decode(b || new Uint8Array()) : b[0] === 0xFF && b[1] === 0xFE ? u16le.decode(b.subarray(2)) : b[0] === 0xFE && b[1] === 0xFF ? u16be.decode(b.subarray(2)) : b[0] === 0x3C && b[1] === 0 ? u16le.decode(b) : b[0] === 0 && b[1] === 0x3C ? u16be.decode(b) : dec.decode(b);
   // 6.10.11: יעד של קשר יכול להיות מקודד (%20, אותיות בעברית); קודם קשר כזה נחשב "חסר" ונמחק או הוחלף בתמונה ריקה
   const unesc = t => { try { return decodeURIComponent(t); } catch (e) { return t; } };
+  /* 6.10.14: החלק הראשי לפי _rels/.rels (קשר officeDocument), ולא שם קבוע */
+  function mainPart(files, kind) {
+    const d = parseXml(decXml(files.get('_rels/.rels') || new Uint8Array()));
+    if (d) for (const r of d.getElementsByTagName('Relationship')) {
+      if (!/\/officeDocument$/.test(r.getAttribute('Type') || '') || r.getAttribute('TargetMode') === 'External') continue;
+      const t = resolve('', r.getAttribute('Target') || ''); if (files.has(t)) return t; if (files.has(unesc(t))) return unesc(t);
+    }
+    return KIND[kind] ? KIND[kind].main : null;
+  }
+  /* 6.10.14: קשר שהוסר כי היעד חסר: גם ההפניות אליו (r:id) בחלק המקור יוצאות, אחרת Office מבקש לתקן את הקובץ.
+     תמונה/תרשים: כל המסגרת יוצאת; כותרת עליונה/תחתונה: ההפניה; גיליון: השורה ב-workbook; אחרת רק התכונה */
+  const RNS = /officeDocument\/(2006\/)?relationships$/;
+  const BOX = /^(drawing|pict|object|graphicFrame|pic|twoCellAnchor|oneCellAnchor|absoluteAnchor|AlternateContent)$/;
+  function dropRefs(files, src, ids) {
+    const doc = parseXml(decXml(files.get(src) || new Uint8Array())); if (!doc) return false;
+    const hits = [];
+    for (const el of doc.getElementsByTagName('*')) for (const a of el.attributes) if (a.namespaceURI && RNS.test(a.namespaceURI) && ids.has(a.value)) hits.push([el, a]);
+    if (!hits.length) return false;
+    const root = doc.documentElement;
+    for (const [el, a] of hits) {
+      if (!root.contains(el)) continue;   /* כבר הוסר עם המסגרת שלו */
+      const ln = el.localName;
+      if (ln === 'headerReference' || ln === 'footerReference') { el.parentNode.removeChild(el); continue; }
+      if (ln === 'sheet' && el.parentNode && el.parentNode.localName === 'sheets') { dropSheet(doc, el); continue; }
+      let box = null;
+      for (let n = el; n && n.nodeType === 1 && n !== root; n = n.parentNode) { if (/^(txbxContent|txBody)$/.test(n.localName)) break; if (BOX.test(n.localName)) box = n; }
+      if (box) box.parentNode.removeChild(box); else el.removeAttributeNode(a);
+    }
+    files.set(src, enc.encode(new XMLSerializer().serializeToString(doc)));
+    return true;
+  }
+  function dropSheet(doc, el) {
+    const sheets = [...el.parentNode.children].filter(s => s.localName === 'sheet');
+    if (sheets.length < 2) return;   /* לא משאירים חוברת בלי גיליונות */
+    const idx = sheets.indexOf(el); el.parentNode.removeChild(el);
+    for (const dn of [...doc.getElementsByTagNameNS('*', 'definedName')]) {
+      const l = dn.getAttribute('localSheetId'); if (l == null) continue;
+      if (+l === idx) dn.parentNode.removeChild(dn); else if (+l > idx) dn.setAttribute('localSheetId', String(+l - 1));
+    }
+    for (const v of doc.getElementsByTagNameNS('*', 'workbookView')) for (const k of ['activeTab', 'firstSheet']) {
+      if (!v.hasAttribute(k)) continue; const n = +v.getAttribute(k); if (n === idx) v.setAttribute(k, '0'); else if (n > idx) v.setAttribute(k, String(n - 1));
+    }
+  }
   // try to make broken XML well-formed again
   function fixXml(t) {
     const steps = [
@@ -161,6 +204,7 @@ const OFFICE = (() => {
     const removed = new Set();
     const removePart = (p, why) => { if (files.delete(p)) { removed.add(p); res.changed = true; if (why) log.push({ lvl: 'fix', msg: why }); } const r = relsOf(p); if (files.delete(r)) removed.add(r); };
 
+    const main = mainPart(files, kind);   /* 6.10.14: החלק הראשי לפי _rels/.rels */
     // 1. every XML part must be well-formed
     for (const [name, data] of [...files]) {
       if (!/\.(xml|rels)$/i.test(name)) continue;
@@ -169,7 +213,7 @@ const OFFICE = (() => {
       const fixed = fixXml(text);
       // 6.10.11: נשמר מחדש ב-UTF-8, ולכן גם ההצהרה אומרת UTF-8 (אחרת Office מפענח אותו כ-UTF-16 ומקבל ג'יבריש)
       if (fixed) { files.set(name, enc.encode(fixed.replace(/^(\s*<\?xml[^>]*?encoding\s*=\s*["'])[^"']*/i, '$1UTF-8'))); res.changed = true; log.push({ lvl: 'fix', msg: `${nice(name)}: תוקנו תווים פגומים` }); continue; }
-      if (name === KIND[kind].main) { log.push({ lvl: 'err', msg: `החלק הראשי של הקובץ (${name}) פגום מכדי לתקן` }); res.fatal = true; continue; }
+      if (name === main) { log.push({ lvl: 'err', msg: `החלק הראשי של הקובץ (${name}) פגום מכדי לתקן` }); res.fatal = true; continue; }
       if (/^ppt\/slides\/slide\d+\.xml$/.test(name)) { const n = +name.match(/slide(\d+)\.xml/)[1]; res.slidesRemoved.push(n); removePart(name, `שקף ${n} פגום מכדי לתקן והוסר`); continue; }
       if (/\.rels$/.test(name)) { files.delete(name); res.changed = true; log.push({ lvl: 'fix', msg: `קובץ קישורים פגום הוסר: ${name}` }); continue; }
       removePart(name, OPTIONAL.test(name) ? `${nice(name)}: פגום והוסר (לא משפיע על התוכן)` : `${nice(name)}: פגום והוסר`);
@@ -179,17 +223,19 @@ const OFFICE = (() => {
       if (!rname.endsWith('.rels')) continue;
       const doc = parseXml(decXml(data)); if (!doc) continue;
       const src = sourceOfRels(rname) ?? ''; const base = dirOf(src);
-      let dirty = false;
+      let dirty = false; const gone = new Set();
       for (const rel of [...doc.getElementsByTagName('Relationship')]) {
         if (rel.getAttribute('TargetMode') === 'External') continue;
         const tgt = resolve(rname.startsWith('_rels/') ? '' : base, rel.getAttribute('Target') || '');
         if (files.has(tgt) || files.has(unesc(tgt))) continue;
         const type = rel.getAttribute('Type') || '';
         if (/\/image$/.test(type) && !removed.has(tgt)) { files.set(tgt, PLACEHOLDER_PNG); res.changed = true; log.push({ lvl: 'fix', msg: `${nice(tgt)} חסרה, והוחלפה בתמונה ריקה` }); continue; }
-        rel.parentNode.removeChild(rel); dirty = true;
+        rel.parentNode.removeChild(rel); dirty = true; gone.add(rel.getAttribute('Id'));
         if (!removed.has(tgt)) log.push({ lvl: 'fix', msg: `${nice(tgt)} לא נמצא בקובץ, והקישור אליו הוסר` });
       }
       if (dirty) { files.set(rname, enc.encode(new XMLSerializer().serializeToString(doc))); res.changed = true; }
+      /* 6.10.14: רשימת השקפים מטופלת בשלב 3; בשאר החלקים מוציאים את ההפניות לקשרים שהוסרו */
+      if (gone.size && src && src !== 'ppt/presentation.xml' && files.has(src) && dropRefs(files, src, gone)) log.push({ lvl: 'fix', msg: `${nice(src)}: הוסרו הפניות לחלקים שחסרים` });
     }
     // 3. presentation: slide list must match the slides that exist
     if (kind === 'pptx' && files.has('ppt/presentation.xml')) {
@@ -277,27 +323,40 @@ const OFFICE = (() => {
         out.items.push({ part: p, paras, images });
       }
     } else if (res.kind === 'docx') {
-      const s = decXml(f.get('word/document.xml') || new Uint8Array()); const d = parseXml(s); const paras = [];
-      if (d) for (const p of d.getElementsByTagName('w:p')) { const t = [...p.getElementsByTagName('w:t')].map(txt).join(''); const st = p.getElementsByTagName('w:pStyle')[0]; paras.push({ t, title: !!(st && /Heading|Title|כותרת/i.test(st.getAttribute('w:val') || '')) }); }
+      /* 6.10.14: החלק הראשי לפי _rels/.rels; פסקאות שבתוך mc:Fallback (עותק חלופי של תיבת טקסט) לא נספרות שוב,
+         וטקסט של תיבה שבתוך פסקה לא נכנס גם לפסקה החיצונית */
+      const main = mainPart(f, 'docx');
+      const s = decXml(f.get(main) || new Uint8Array()); const d = parseXml(s); const paras = [];
+      const MC = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+      const inFb = el => { for (let n = el.parentNode; n && n.nodeType === 1; n = n.parentNode) if (n.localName === 'Fallback' && n.namespaceURI === MC) return true; return false; };
+      const ownP = el => { for (let n = el.parentNode; n && n.nodeType === 1; n = n.parentNode) if (n.nodeName === 'w:p') return n; return null; };
+      if (d) for (const p of d.getElementsByTagName('w:p')) { if (inFb(p)) continue; const t = [...p.getElementsByTagName('w:t')].filter(e => ownP(e) === p).map(txt).join(''); const st = [...p.getElementsByTagName('w:pStyle')].find(e => ownP(e) === p); paras.push({ t, title: !!(st && /Heading|Title|כותרת/i.test(st.getAttribute('w:val') || '')) }); }
       else rawRuns(s, 'w:t').forEach(t => paras.push({ t }));
       const images = [...f.keys()].filter(n => /^word\/media\/.*\.(png|jpe?g|gif)$/i.test(n));
-      out.items.push({ part: 'word/document.xml', paras, images });
+      out.items.push({ part: main, paras, images });
     } else if (res.kind === 'xlsx') {
-      const ss = []; const sd = parseXml(decXml(f.get('xl/sharedStrings.xml') || new Uint8Array()));
-      if (sd) for (const si of sd.getElementsByTagName('si')) ss.push([...si.getElementsByTagName('t')].map(txt).join(''));
-      const wb = parseXml(decXml(f.get('xl/workbook.xml') || new Uint8Array())); const rm = relMap(f, 'xl/workbook.xml'); const sheets = [];
-      if (wb) for (const sh of wb.getElementsByTagName('sheet')) { const r = rm[sh.getAttribute('r:id')]; if (r && f.has(r.t)) sheets.push({ name: sh.getAttribute('name'), part: r.t }); }
+      /* 6.10.14: גם גיליון עם קידומת (x:worksheet, x:c, x:v) ו-Strict: חיפוש לפי מרחב השמות ולא לפי שם התג;
+         החוברת לפי _rels/.rels והמחרוזות המשותפות לפי הקשרים שלה */
+      const SML = ['http://schemas.openxmlformats.org/spreadsheetml/2006/main', 'http://purl.oclc.org/ooxml/spreadsheetml/main'];
+      const tags = (n, l) => SML.flatMap(ns => [...n.getElementsByTagNameNS(ns, l)]);
+      const rid = el => { const a = [...el.attributes].find(a => a.localName === 'id' && RNS.test(a.namespaceURI || '')); return a ? a.value : null; };
+      const wbPart = mainPart(f, 'xlsx'); const rm = relMap(f, wbPart);
+      const ssRel = Object.values(rm).find(r => /\/sharedStrings$/.test(r.type)); const ssPart = ssRel ? ssRel.t : 'xl/sharedStrings.xml';
+      const ss = []; const sd = parseXml(decXml(f.get(ssPart) || new Uint8Array()));
+      if (sd) for (const si of tags(sd, 'si')) ss.push(tags(si, 't').map(txt).join(''));
+      const wb = parseXml(decXml(f.get(wbPart) || new Uint8Array())); const sheets = [];
+      if (wb) for (const sh of tags(wb, 'sheet')) { const r = rm[rid(sh)]; if (r && f.has(r.t)) sheets.push({ name: sh.getAttribute('name'), part: r.t }); }
       for (const n of [...f.keys()].filter(n => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort(byNum)) if (!sheets.some(s => s.part === n)) sheets.push({ name: n.match(/(sheet\d+)/)[1], part: n });
       for (const sh of sheets) {
         const d = parseXml(decXml(f.get(sh.part))); const rows = [], kinds = [];
-        if (d) for (const row of d.getElementsByTagName('row')) {
+        if (d) for (const row of tags(d, 'row')) {
           // 6.10.11: שורות ריקות שבין שורות נשמרות כשורות ריקות (קודם השורות "התכווצו" והנתונים זזו למעלה בקובץ החדש)
           const rn = +row.getAttribute('r'); while (rn && rows.length < rn - 1 && rows.length < 100000) { rows.push([]); kinds.push([]); }
           const cells = [], ks = [];
-          for (const c of row.getElementsByTagName('c')) {
+          for (const c of tags(row, 'c')) {
             const ref = c.getAttribute('r') || ''; const col = ref.replace(/\d+/g, ''); let ci = 0; for (const ch of col) ci = ci * 26 + ch.charCodeAt(0) - 64; ci = Math.max(ci - 1, cells.length);
-            const t = c.getAttribute('t'); const v = txt(c.getElementsByTagName('v')[0]);
-            cells[ci] = t === 's' ? (ss[+v] ?? '') : t === 'inlineStr' ? txt(c.getElementsByTagName('is')[0]) : v;
+            const t = c.getAttribute('t'); const v = txt(tags(c, 'v')[0]);
+            cells[ci] = t === 's' ? (ss[+v] ?? '') : t === 'inlineStr' ? txt(tags(c, 'is')[0]) : v;
             ks[ci] = t === 's' || t === 'inlineStr' || t === 'str' ? 's' : t === 'b' ? 'b' : t === 'e' ? 'e' : 'n';   // 6.10.11: סוג התא, כדי שטקסט כמו "00123" יישאר טקסט
           }
           rows.push(cells); kinds.push(ks);

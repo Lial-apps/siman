@@ -824,6 +824,8 @@ const CAM = {
   close(force) {
     if (!force && this.pages.length && !confirm('לסגור את הסורק? העמודים שסרקתם לא יישמרו')) return;
     this.stopCam(); root.hidden = true; document.documentElement.style.overflow = ''; this.deskCam = false; root.classList.remove('desk-pick', 'drag');
+    /* 6.10.14: גם כתובת התמונה של החיתוך, אם יצאו לפני שהתמונה נטענה */
+    if (this.cropUrl) { URL.revokeObjectURL(this.cropUrl); this.cropUrl = ''; }
     this.pages = []; this.idFront = null; this.cropping = false; this.updateStack();
     try { this.prevFocus && this.prevFocus.focus(); } catch (_) {}
   },
@@ -1405,7 +1407,10 @@ const CAM = {
     });
     stg.querySelector('[data-c=full]').onclick = () => { q = FULL.map(x => [...x]); draw(); };
     stg.querySelector('[data-c=detect]').onclick = async e => { const b = e.currentTarget; b.textContent = 'מזהה…';
-      const img = await decodeImg(p.src), f = sheetIn(img); if (img.close) img.close();
+      /* 6.10.14: תמונה שלא נפתחה (פגומה או גדולה מדי לזיכרון) מציגה הודעה, והכפתור לא נתקע על "מזהה…" */
+      let f = null;
+      try { const img = await decodeImg(p.src); try { f = sheetIn(img); } finally { if (img.close) img.close(); } }
+      catch (err) { console.error(err); b.textContent = 'זיהוי הדף'; say('לא הצלחנו לפתוח את התמונה לזיהוי. אפשר לגרור את הפינות ידנית'); return; }
       if (f) { q = f; draw(); b.textContent = 'זוהה ✓'; } else b.textContent = 'לא זוהה, גררו את הפינות'; };
     stg.querySelector('[data-c=ok]').onclick = async () => {
       if (quadArea(q) < 0.02) { say('המסגרת קטנה מדי'); return; }
