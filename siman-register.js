@@ -60,8 +60,19 @@ const CLAIM_WAIT = 864e5;   // 6.10.13: יום שלם בין מסירת רשומ
 // day = השעה ב-UTC ("2026-12-08T13"), כך שהניקוי של siman-ai (day < לפני 3 ימים) מוחק גם אותם.
 // מחזיר את המספר אחרי ההוספה, או null כשאין DB או שה-DB לא עונה (ואז ההתנהגות כמו קודם).
 const LIM = { reg: 120, status: 300, adminFails: 10, del: 60 };   // 6.10.12: del — מחיקות   // לשעה, לכל כתובת IP (120: כיתה שלמה מאחורי אותה רשת)
+// 6.10.15: מנהל שעובר למכשיר או לדפדפן חדש: מפתח הניהול הנכון (ששמור במכשיר אחרי כניסה ללוח) מוכיח בעלות,
+// והמכשיר מקבל קוד חדש. קודם המכשיר החדש נחשב "זר" לתמיד, קיבל תוכנית launch, ולוח הניהול נעלם.
+// ניחוש שגוי נספר עם שאר ניחושי המפתח (af:), כך שאי אפשר לנחש דרך כאן.
+async function adminProof(env, req, d, mail) {
+  if (!d || !d.adminKey || !env.ADMIN_KEY || !adminMails(env).includes(mail)) return false;
+  const k = 'af:' + clientIp(req), h = hourNow(), n = await bump(env, k, 1, h);
+  if (n != null && n - 1 >= LIM.adminFails) return false;
+  if (!sameText(String(d.adminKey), env.ADMIN_KEY)) return false;
+  if (n != null) await bump(env, k, -1, h);
+  return true;
+}
 let usageReady = null;
-const hourNow = () => new Date().toISOString().slice(0, 13);
+const hourNow =() => new Date().toISOString().slice(0, 13);
 async function bump(env, k, w = 1, hour = hourNow()) {
   if (!env.DB) return null;
   try {
@@ -113,7 +124,8 @@ export default {
       const key = 'u:' + mail;
       const old = await env.USERS.get(key, 'json');
       const now = new Date().toISOString();
-      const ts = await tokState(old, d.tok);
+      let ts = await tokState(old, d.tok);
+      if (ts === 'no' && await adminProof(env, req, d, mail)) ts = 'new';   // 6.10.15: מנהל במכשיר חדש
       // 6.10.11: רשומה ישנה בלי קוד (לפני 6.9.10): המייל לבדו לא מוכיח בעלות, אז השם וההסכמה לעדכונים
       // נשארים כפי שהם. המכשיר מקבל קוד, והשינוי הבא שלו (עם הקוד) כבר נשמר.
       const legacy = !!old && !old.tokh;
@@ -152,7 +164,8 @@ export default {
       const now = new Date().toISOString();
       const day = now.slice(0, 10);
       const stored = await env.USERS.get(key, 'json'), rec = stored || { mail, first: now };
-      const ts = await tokState(rec, d.tok);
+      let ts = await tokState(rec, d.tok);
+      if (ts === 'no' && await adminProof(env, req, d, mail)) ts = 'new';   // 6.10.15: מנהל במכשיר חדש
       // 6.10.7: מכשיר זר (בלי הקוד) לא מקבל את התוכנית של הרשומה — תמיד launch
       if (ts === 'no') { const t0 = rec.trialStart || now; return json({ ok: true, plan: 'launch', trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
       // 6.10.13: רשומה ישנה עם שם שמור נמסרת כאן רק עם אותו שם (d.name, שהאפליקציה שולחת מ-6.10.13).

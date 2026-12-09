@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.14">סימן</b><span class="ver">6.10.14</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.15">סימן</b><span class="ver">6.10.15</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -6484,12 +6484,14 @@ if('launchQueue' in window){
   showTrial();
   const sb=document.getElementById('setBtn');if(sb)sb.addEventListener('click',()=>setTimeout(showTrial,0));
 
+  /* 6.10.15: מפתח הניהול, אם נשמר במכשיר הזה (לוח הניהול), נשלח לשרת ההרשמה: כך מנהל במכשיר חדש מקבל קוד מכשיר */
+  const admKey=()=>{try{const k=localStorage.getItem('siman.adminKey')||'';return k?{adminKey:k}:{};}catch(_){return {};}};
   // at most once a day: status check + the counts collected so far (one small request)
   function sync(beacon){
     if(!STATUS_URL||typeof USER==='undefined'||!validMail(USER.mail||''))return;
     // once a day — and at once after an update, so the list shows the version people really use (6.2.1)
     if(usage.sent===today()&&usage.ver===APP_VER)return;
-    const counts={...usage.c};/* 6.10.13: השם נשלח גם כאן, כדי שרשומה ישנה עם שם תקבל קוד מכשיר */const body=JSON.stringify({mail:USER.mail,name:USER.name||"",tok:typeof regTok==='function'?regTok():'',counts,ver:APP_VER,day:today()});
+    const counts={...usage.c};/* 6.10.13: השם נשלח גם כאן, כדי שרשומה ישנה עם שם תקבל קוד מכשיר */const body=JSON.stringify({mail:USER.mail,name:USER.name||"",tok:typeof regTok==='function'?regTok():'',counts,ver:APP_VER,day:today(),...admKey()});
     if(beacon){if(navigator.sendBeacon&&navigator.sendBeacon(STATUS_URL,new Blob([body],{type:'text/plain'}))){usage={c:{},sent:today(),ver:APP_VER};wr(U_KEY,usage);}return;}
     fetch(STATUS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body}).then(r=>r.ok?r.json():null).then(j=>{
       if(!j)return;
@@ -6504,6 +6506,8 @@ if('launchQueue' in window){
   // a new sign-up: get the account status right away
   const sf=document.getElementById('setForm');if(sf)sf.addEventListener('submit',()=>setTimeout(()=>{usage.sent='';sync(false);},1500)); // saving settings refreshes the account status
   const rf=document.getElementById('regForm');if(rf)rf.addEventListener('submit',()=>setTimeout(()=>{usage.sent='';sync(false);},1500));
+  /* 6.10.15: אחרי כניסה ללוח הניהול עם המפתח: בדיקת סטטוס מיד, כדי שהמכשיר יקבל קוד חדש ותוכנית מנהל */
+  window.simanSyncNow=()=>{usage.sent='';sync(false);};
 })();
 </script>
 

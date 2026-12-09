@@ -198,6 +198,8 @@
         cursor = page.cursor || null;
       } while (cursor);
       data = { users, stats: statsOf(users), at };
+      /* 6.10.15: המפתח נכון: אם המכשיר הזה עוד לא מסומן כמנהל, בודקים סטטוס מיד, והשרת נותן לו קוד ותוכנית מנהל */
+      try { if ((JSON.parse(localStorage.getItem('siman.trial') || 'null') || {}).plan !== 'admin' && window.simanSyncNow) window.simanSyncNow(); } catch (_) {}
       el('admDot').classList.add('on');
       el('admUpd').textContent = 'עודכן ' + new Date().toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
       render();
