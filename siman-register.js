@@ -130,7 +130,7 @@ export default {
       // נשארים כפי שהם. המכשיר מקבל קוד, והשינוי הבא שלו (עם הקוד) כבר נשמר.
       const legacy = !!old && !old.tokh;
       // 6.10.13: רשומה ישנה עם שם אחר מהשם ששמור בה — כמו מכשיר זר (בלי קוד ובלי כתיבה)
-      if (ts === 'no' || (legacy && !legacyNameOk(old, d.name))) { const t0 = old.trialStart || now; return json({ ok: true, trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
+      if (ts === 'no' || (legacy && !legacyNameOk(old, d.name))) { const t0 = old.trialStart || now; return json({ ok: true, trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true, ...(adminMails(env).includes(mail) ? { adminMail: true } : {}) }); /* 6.10.16: adminMail — האפליקציה מציגה כניסה ללוח הניהול (הנתונים עצמם עדיין רק עם המפתח) */ }
       const tok = ts === 'new' ? randTok() : '';
       const rec = {
         ...(old || {}),
@@ -167,7 +167,7 @@ export default {
       let ts = await tokState(rec, d.tok);
       if (ts === 'no' && await adminProof(env, req, d, mail)) ts = 'new';   // 6.10.15: מנהל במכשיר חדש
       // 6.10.7: מכשיר זר (בלי הקוד) לא מקבל את התוכנית של הרשומה — תמיד launch
-      if (ts === 'no') { const t0 = rec.trialStart || now; return json({ ok: true, plan: 'launch', trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true }); }
+      if (ts === 'no') { const t0 = rec.trialStart || now; return json({ ok: true, plan: 'launch', trialStart: t0, trialEnd: addMonths(t0, TRIAL_MONTHS), other: true, ...(adminMails(env).includes(mail) ? { adminMail: true } : {}) }); /* 6.10.16: כמו ב-/register */ }
       // 6.10.13: רשומה ישנה עם שם שמור נמסרת כאן רק עם אותו שם (d.name, שהאפליקציה שולחת מ-6.10.13).
       // בלי זה: הספירות נשמרות כמו קודם, אבל בלי קוד ובלי התוכנית של הרשומה.
       const legacy = !!stored && !stored.tokh, unproven = legacy && !legacyNameOk(stored, d.name);

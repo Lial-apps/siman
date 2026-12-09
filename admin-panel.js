@@ -17,6 +17,8 @@
   // או שהכתובת מסתיימת ב-#admin (כדי לפתוח את הלוח במכשיר חדש ולהזין את המפתח)
   const isAdmin = () => {
     try { if ((JSON.parse(localStorage.getItem('siman.trial') || 'null') || {}).plan === 'admin') return true; } catch (_) {}
+    /* 6.10.16: השרת אמר שהמייל שבהגדרות הוא של מנהל: הכפתור מוצג, והלוח מבקש את המפתח */
+    try { const m = localStorage.getItem('siman.adminMail'); if (m && m.trim().toLowerCase() === userMail()) return true; } catch (_) {}
     return !!getKey() || location.hash === '#admin';
   };
 

@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.15">סימן</b><span class="ver">6.10.15</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.16">סימן</b><span class="ver">6.10.16</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -5745,7 +5745,10 @@ const REGISTER_URL='https://siman-register.siman-app.workers.dev/register';
 // 6.9.10: the sign-up list gives each device a code of its own for its email; only with it can the record be
 // changed or deleted (before, the email alone was enough). Kept with the email it belongs to.
 const regTok=()=>USER.tok&&USER.tokMail===USER.mail?USER.tok:'';
-function keepRegTok(j){if(j&&typeof j.tok==='string'&&/^[\w-]{20,80}$/.test(j.tok)){USER.tok=j.tok;USER.tokMail=USER.mail;try{localStorage.setItem(USER_KEY,JSON.stringify(USER));}catch(_){}}}
+function keepRegTok(j){
+  /* 6.10.16: השרת מסמן מייל של מנהל (adminMail או תוכנית admin): לוח הניהול מוצג להזנת המפתח, גם במכשיר שעוד אין בו קוד */
+  try{if(j&&typeof j==='object'){if(j.adminMail||j.plan==='admin')localStorage.setItem('siman.adminMail',USER.mail||'');else if(j.ok)localStorage.removeItem('siman.adminMail');}}catch(_){}
+  if(j&&typeof j.tok==='string'&&/^[\w-]{20,80}$/.test(j.tok)){USER.tok=j.tok;USER.tokMail=USER.mail;try{localStorage.setItem(USER_KEY,JSON.stringify(USER));}catch(_){}}}
 function registerUser(kind){
   if(!REGISTER_URL)return;
   const sent=()=>{USER.sent=true;try{localStorage.setItem(USER_KEY,JSON.stringify(USER));}catch(_){}};
