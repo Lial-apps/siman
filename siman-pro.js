@@ -129,7 +129,7 @@ function drawStamp(o) {
       });
     };
     arc(o.name, R - 48, true); arc(o.line2, R - 48, false);
-    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.direction = 'rtl';   /* 6.10.12: כמו במלבנית. בלי זה "ח.פ 512345678" יצא עם המספר לפני ח.פ */
     if (o.num) { g.font = fit(o.num, 2 * (R - 110), 58, 700); g.fillText(o.num, C, C + (o.center ? -26 : 0)); }
     if (o.center) { g.font = fit(o.center, 2 * (R - 120), 40, 400); g.fillText(o.center, C, C + (o.num ? 40 : 0)); }
   } else {
@@ -186,12 +186,16 @@ function stampDialog() {
    The person who holds the document taps where the client signs, and hands over the phone or tablet.
    The client sees the page, writes their name, ticks "I read it" and signs on a big pad.
    Name, date and time are written under the signature. Nothing is sent anywhere. */
+let pickOff = null;
 function inPerson() {
   if (!S.doc) { toast('פתחו קובץ קודם'); return; }
   if (typeof setTool === 'function') setTool('select');
   toast('לחצו על הדף במקום שבו החותם יחתום (Esc לביטול)');
+  /* 6.10.12: לחיצה שנייה על "החותם לידי" לפני שבחרו מקום הוסיפה מאזין שני: לחיצה על הדף פתחה שני חלונות חתימה */
+  if (pickOff) pickOff();
   document.body.classList.add('pro-pick');
-  const done = () => { removeEventListener('pointerdown', down, true); removeEventListener('keydown', key, true); document.body.classList.remove('pro-pick'); };
+  const done = () => { removeEventListener('pointerdown', down, true); removeEventListener('keydown', key, true); document.body.classList.remove('pro-pick'); if (pickOff === done) pickOff = null; };
+  pickOff = done;
   const down = e => {
     const pg = e.target.closest && e.target.closest('.page'); if (!pg) return;
     e.preventDefault(); e.stopPropagation(); done();

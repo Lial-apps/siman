@@ -39,6 +39,28 @@ function tooMany(ip) {
 // של המופע בלבד (הגנה חלקית); ההגנה המלאה היא ב-siman-register (KV).
 const sameText = (a, b) => { a = String(a || ''); b = String(b || ''); if (!a || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
 const keyFails = new Map(); let keyFailsHour = 0;
+// 6.10.12: מונה אטומי לשעה בטבלה ai_usage של אותו מסד (כמו ב-siman-register). הספירה בזיכרון לבדה נעקפה
+// כשהבקשות מתחלקות בין מופעים. מחזיר את המספר אחרי ההוספה, או null כשה-DB לא עונה (ואז רק הזיכרון, כמו קודם).
+let usageReady = null;
+const hourNow = () => new Date().toISOString().slice(0, 13);
+async function bump(env, k, w = 1, hour = hourNow()) {
+  try {
+    if (!usageReady) usageReady = env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_usage (day TEXT NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, k))').run()
+      .catch(e => { usageReady = null; throw e; });
+    await usageReady;
+    const out = await env.DB.batch([env.DB.prepare('INSERT INTO ai_usage (day, k, n) VALUES (?, ?, ?) ON CONFLICT (day, k) DO UPDATE SET n = n + excluded.n RETURNING n').bind(hour, k, w)]);
+    const n = out[0] && out[0].results && out[0].results[0] && out[0].results[0].n;
+    return Number.isFinite(n) ? n : null;
+  } catch (_) { return null; }
+}
+// כתובת IPv6 נספרת לפי ה-/64 שלה (כמו ב-siman-ai)
+function clientIp(req) {
+  const ip = req.headers.get('CF-Connecting-IP') || 'unknown';
+  if (!ip.includes(':')) return ip;
+  const [a, b] = ip.toLowerCase().split('::'), head = a ? a.split(':') : [], tail = b ? b.split(':') : [];
+  const full = b === undefined ? head : [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail];
+  return full.slice(0, 4).map(x => x.replace(/^0+(?=.)/, '') || '0').join(':') + '::/64';
+}
 function failsOf(ip, add) {
   const h = Math.floor(Date.now() / 36e5);
   if (h !== keyFailsHour || keyFails.size > 20000) { keyFails.clear(); keyFailsHour = h; }
@@ -63,6 +85,9 @@ export default {
       if (tooMany(req.headers.get('CF-Connecting-IP') || 'unknown')) return json({ error: 'too many' }, 429);
       const id = String(body && body.id || '');
       if (!/^[a-z0-9-]{16,40}$/i.test(id)) return json({ error: 'bad id' }, 400);
+      // 6.10.12: אותה תקרה (120 לשעה לכתובת) גם במונה המשותף, כדי שסקריפט לא ימלא את טבלת devices במזהים אקראיים
+      const pn = await bump(env, 'sp:' + clientIp(req));
+      if (pn != null && pn > 120) return json({ error: 'too many' }, 429);
       const ver = clip(body.ver, 12), platform = PLATFORMS.includes(body.platform) ? body.platform : 'other';
       const lang = clip(body.lang, 8).toLowerCase(), installed = body.installed ? 1 : 0, reg = body.reg ? 1 : 0, d = day();
       await env.DB.batch([
@@ -77,7 +102,11 @@ export default {
     if (url.pathname === '/summary' && req.method === 'POST') {
       const kip = req.headers.get('CF-Connecting-IP') || 'unknown';
       if (failsOf(kip, false) >= 10) return json({ error: 'too many' }, 429);
+      // 6.10.12: נספר לפני הבדיקה במונה האטומי, באותו מפתח של siman-register (af:), כך שניחושים בשני השרתים נספרים יחד
+      const afHour = hourNow(), afKey = 'af:' + clientIp(req), afN = await bump(env, afKey, 1, afHour);
+      if (afN != null && afN - 1 >= 10) return json({ error: 'too many' }, 429);
       if (!env.ADMIN_KEY || !body || !sameText(body.key, env.ADMIN_KEY)) { failsOf(kip, true); return json({ error: 'forbidden' }, 403); }
+      if (afN != null) await bump(env, afKey, -1, afHour);   // מפתח נכון לא נספר ככישלון
       const today = day(), d7 = day(new Date(Date.now() - 6 * 864e5)), d30 = day(new Date(Date.now() - 29 * 864e5));
       const one = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).first()) || {};
       const all = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).all()).results || [];

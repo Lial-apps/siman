@@ -148,12 +148,14 @@ function readSheet(get,sheetPath,sheetXmlText,acc){
 
 /* ---------------- numbers on the chart */
 function general(v){if(!isFinite(v))return'';if(Number.isInteger(v))return String(v);const a=Math.abs(v);if(a>=1e11||a<1e-9&&a>0)return v.toExponential(4).replace(/\.?0+e/,'E').replace('e','E');return String(+v.toPrecision(10)).replace(/(\.\d{0,})$/,m=>m);}
-function fmtNum(v,code){
+/* 6.10.12: חוברת בשיטת 1904: כל כניסה (svg, chartXml, graftXml) קובעת את D1904 לפי opt.d1904, כמו fmtValue בעורך; גם c:date1904 בתרשים חדש */
+let D1904=false;
+function fmtNum(v,code,d1904){
   if(v===null||v===undefined||v==='')return'';if(typeof v!=='number'){const n=+v;if(v===''||isNaN(n))return String(v);v=n;}
   if(!code||/^general$/i.test(code))return general(+v.toPrecision(12));
   // Excel's built-in short date: written as m/d/yyyy, shown the local way (day first in Hebrew)
   if(/^m+\/d+\/y+$/i.test(code))code='dd/mm/yyyy';
-  try{if(window.XLSX&&XLSX.SSF)return XLSX.SSF.format(code,v);}catch(_){}
+  try{if(window.XLSX&&XLSX.SSF)return XLSX.SSF.format(code,v,(d1904===undefined?D1904:d1904)?{date1904:true}:undefined);}catch(_){}
   return general(v);
 }
 // a reference "'Sheet name'!$A$1:$A$9" → {sheet, r1,c1,r2,c2}
@@ -195,7 +197,7 @@ function nice(lo,hi,count){
 }
 const T=(x,y,s,o={})=>`<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${o.fs||12}" fill="#${o.c||'595959'}"${o.a?` text-anchor="${o.a}"`:''}${o.b?' font-weight="bold"':''}${o.rot?` transform="rotate(${o.rot} ${x.toFixed(1)} ${y.toFixed(1)})"`:''}>${esc(s)}</text>`;
 function svg(m,W,H,cells,opt={}){
-  W=Math.max(60,W);H=Math.max(40,H);
+  D1904=!!opt.d1904;W=Math.max(60,W);H=Math.max(40,H);
   const S=data(m,cells);const pie=m.type==='pie'||m.type==='doughnut';
   let o=`<svg xmlns="http://www.w3.org/2000/svg" width="${opt.pxW||W}" height="${opt.pxH||H}" viewBox="0 0 ${W} ${H}" font-family="${FONT}" direction="ltr" style="direction:ltr">`;
   o+=`<rect x="0.5" y="0.5" width="${W-1}" height="${H-1}" fill="#fff" stroke="#D9D9D9"/>`;
@@ -325,7 +327,7 @@ function axesSvg(m,S,L,Tp,R,B){
 }
 
 /* ---------------- writing a chart part (new charts, or a chart that was changed in Siman) */
-function chartXml(m,cells,opt={}){
+function chartXml(m,cells,opt={}){D1904=!!opt.d1904;
   const S=data(m,cells);const pie=m.type==='pie'||m.type==='doughnut';
   const tag={bar:'barChart',line:'lineChart',area:'areaChart',pie:'pieChart',doughnut:'doughnutChart',scatter:'lineChart'}[m.type]||'barChart';
   const grouping=m.type==='bar'?(m.grouping||'clustered'):m.grouping&&m.grouping!=='clustered'?m.grouping:'standard';
@@ -363,7 +365,7 @@ function chartXml(m,cells,opt={}){
     +`<c:valAx><c:axId val="500000002"/><c:scaling><c:orientation val="${m.valRev?'maxMin':'minMax'}"/>${isFinite(m.max)&&m.max!==null?`<c:max val="${+m.max}"/>`:''}${isFinite(m.min)&&m.min!==null?`<c:min val="${+m.min}"/>`:''}</c:scaling><c:delete val="${m.valHide?1:0}"/><c:axPos val="${horiz?'b':(m.valPos==='r'?'r':'l')}"/>${m.grid!==false?'<c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>':''}<c:numFmt formatCode="${esc(m.valFmt||'General')}" sourceLinked="${m.valFmt?0:1}"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>${txt}<c:crossAx val="500000001"/><c:crosses val="autoZero"/><c:crossBetween val="between"/></c:valAx>`;
   const title=m.title?`<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1400" b="0"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:defRPr></a:pPr><a:r><a:rPr lang="he-IL" sz="1400" b="0"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:rPr><a:t>${esc(m.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>`:'';
   const legend=m.legend?`<c:legend><c:legendPos val="${m.legend}"/><c:overlay val="0"/>${txt}</c:legend>`:'';
-  return`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<c:chartSpace xmlns:c="${NC}" xmlns:a="${NA}" xmlns:r="${NR}"><c:date1904 val="0"/><c:lang val="he-IL"/><c:roundedCorners val="0"/>`
+  return`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<c:chartSpace xmlns:c="${NC}" xmlns:a="${NA}" xmlns:r="${NR}"><c:date1904 val="${D1904?1:0}"/><c:lang val="he-IL"/><c:roundedCorners val="0"/>`
     +`<c:chart>${title}<c:autoTitleDeleted val="${m.title?0:1}"/><c:plotArea><c:layout/>${group}${axes}</c:plotArea>${legend}<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>`
     +`<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr>`
     +`<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:endParaRPr lang="he-IL"/></a:p></c:txPr><c:printSettings><c:headerFooter/><c:pageMargins b="0.75" l="0.7" r="0.7" t="0.75" header="0.3" footer="0.3"/><c:pageSetup/></c:printSettings></c:chartSpace>`;
@@ -408,7 +410,7 @@ function patchXml(text,p){
 // אותו סוג - כל סדרה שומרת את העיצוב שלה (צבעים, סמנים, תוויות) ורק השם, הקטגוריות והערכים מתחלפים;
 // סוג אחר - רק קבוצת התרשים מתחלפת, והצירים, הכותרת, המקרא והרקע נשארים. p = שינויי כותרת / מקרא / תוויות.
 // מחזיר null כשאי אפשר (ואז התרשים נכתב מחדש כמו קודם)
-function graftXml(text,m,cells,opt={},p={}){
+function graftXml(text,m,cells,opt={},p={}){D1904=!!opt.d1904;
   const d=xml(text);if(!d)return null;const chart=c1(d.documentElement,'chart');const pa=chart&&c1(chart,'plotArea');if(!pa)return null;
   const groups=chs(pa,NC).filter(e=>KIND[e.localName]);
   if(groups.length!==1||chs(pa,NC,'valAx').length>1||KIND[groups[0].localName]==='scatter'||m.type==='scatter')return null;

@@ -305,7 +305,9 @@ const mode=m=>{$('tDraw').setAttribute('aria-pressed',m==='draw');$('tType').set
 $('tDraw').onclick=()=>mode('draw');$('tType').onclick=()=>mode('type');
 const tprev=()=>{$('tprev').textContent=$('typed').value||' ';};$('typed').oninput=tprev;
 function openSig(f){$('sigT').textContent=f.type==='initials'?'ראשי התיבות שלך':'החתימה שלך';const me=M.signers[M.me];
-  if(!$('typed').value)$('typed').value=f.type==='initials'?me.name.split(/\s+/).map(w=>w[0]).join('.'):me.name;
+  /* 6.10.12: בקישור לקבוצה השם הוא מה שהחותם כתב (קודם, לפני שכתב שם, החתימה המוקלדת התמלאה במילה "חותם") */
+  const nm=M.mode==='open'?($('gName')?$('gName').value.trim():''):String(me.name||'');
+  if(!$('typed').value&&nm)$('typed').value=f.type==='initials'?nm.split(/\s+/).map(w=>w[0]).join('.'):nm;
   $('sigDlg').hidden=false;strokes=[];mode(SIG&&SIG.mode==='type'?'type':'draw');}
 $('sigX').onclick=()=>{$('sigDlg').hidden=true;};
 function sigPng(){

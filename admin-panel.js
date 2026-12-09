@@ -171,8 +171,9 @@
 
   // 6.10.7: הסיכום שהשרת חישב פעם — מחושב כאן, מכל העמודים יחד
   function statsOf(users) {
-    const tot = {}, who = {};
-    for (const v of users) for (const [k, n] of Object.entries(v.usage || {})) { tot[k] = (tot[k] || 0) + n; who[k] = (who[k] || 0) + 1; }
+    // 6.10.12: בלי prototype — שם כמו constructor / toString לא קורא ערך בירושה; וכל ערך נספר כמספר
+    const tot = Object.create(null), who = Object.create(null);
+    for (const v of users) for (const [k, n] of Object.entries(v.usage || {})) { tot[k] = (tot[k] || 0) + (+n || 0); who[k] = (who[k] || 0) + 1; }
     const features = Object.keys(tot).sort((a, b) => tot[b] - tot[a]).map((k) => [k, tot[k], who[k]]);
     const active7 = users.filter((u) => u.last && Date.now() - new Date(u.last) < 7 * 864e5).length;
     return { features, registered: users.length, active7 };

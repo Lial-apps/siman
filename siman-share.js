@@ -23,6 +23,7 @@ const TTL = 30 * 24 * 3600;
 const MAX_PDF = 15 * 1024 * 1024, MAX_PER_DAY = 200, MAX_SIGNERS = 10, MAX_FIELDS = 200, MAX_IMG = 300 * 1024;
 // 6.10.7: MAX_PER_DAY עלה מ-40 ל-200 — בית ספר או רשת סלולרית חולקים כתובת אחת בין הרבה אנשים
 const MAX_GROUP = 2000;                                                   // signatures on one group link
+const MAX_GROUP_IP = 300;                                                 // 6.10.12: חתימות בקישורי קבוצה לכל חיבור ביום (כיתה / משרד ברשת אחת)
 const TYPES = ['sig', 'initials', 'name', 'date', 'text', 'check'];
 const NOT_FOUND = 'המסמך לא נמצא. ייתכן שהשולח מחק אותו, או שעברו 30 יום מאז שנשלח.';
 
@@ -33,7 +34,8 @@ const num = (v, lo, hi) => { v = +v; return Number.isFinite(v) ? Math.min(hi, Ma
 const same = (a, b) => { a = String(a || ''); b = String(b || ''); if (!a || a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
 
 // what a signer filled in: texts and small signature pictures only
-function cleanValues(v, allowed) {
+// 6.10.12: maxTotal — בקישור לקבוצה התקרה נמוכה יותר (כל חתימה נשמרת לחוד, עד 2000 בקישור)
+function cleanValues(v, allowed, maxTotal = MAX_IMG * 6) {
   const out = {}; let size = 0;
   for (const [id, x] of Object.entries(v && typeof v === 'object' ? v : {})) {
     if (!allowed.has(id) || !x || typeof x !== 'object') continue;
@@ -41,21 +43,22 @@ function cleanValues(v, allowed) {
       if (x.png.length > MAX_IMG) throw new Error('החתימה גדולה מדי. אפשר לחתום שוב, קצת יותר קטן.');
       out[id] = { png: x.png }; size += x.png.length;
     } else if (x.text != null) out[id] = { text: clip(x.text, 200) };
-    if (size > MAX_IMG * 6) throw new Error('יותר מדי תמונות חתימה במסמך אחד.');
+    if (size > maxTotal) throw new Error('יותר מדי תמונות חתימה במסמך אחד.');
   }
   return out;
 }
 // 6.10.11: מונה המסמכים היומי לכל חיבור — אטומי, בטבלה ai_usage של אותו מסד D1 ש-siman-ai משתמש בו (מפתח sh:<hash>).
 // מחזיר את המספר אחרי ההוספה, או null כשאין DB או שה-DB לא עונה (ואז נשארים עם ה-KV, כמו קודם).
 let usageReady = null;
-async function countShare(env, ip, day) {
+// 6.10.12: pre — קידומת המונה: 'sh:' מסמכים שנשלחו, 'gs:' חתימות בקישור לקבוצה
+async function countShare(env, ip, day, pre = 'sh:') {
   if (!env.DB) return null;
   try {
     if (!usageReady) usageReady = env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_usage (day TEXT NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, k))').run()
       .catch(e => { usageReady = null; throw e; });
     await usageReady;
     const st = env.DB.prepare('INSERT INTO ai_usage (day, k, n) VALUES (?, ?, 1) ON CONFLICT (day, k) DO UPDATE SET n = n + 1 RETURNING n');
-    const out = await env.DB.batch([st.bind(day, 'sh:' + await sha(ip))]);
+    const out = await env.DB.batch([st.bind(day, pre + await sha(ip))]);
     const n = out[0] && out[0].results && out[0].results[0] && out[0].results[0].n;
     return Number.isFinite(n) ? n : null;
   } catch (_) { return null; }
@@ -260,10 +263,16 @@ export default {
         if (name.length < 2) return fail('צריך לכתוב את השם המלא');
         const extra = clip(body.extra, 120).trim();
         if (doc.open.ask && !extra) return fail(`צריך למלא: ${doc.open.ask}`);
-        const values = cleanValues(body.values, new Set(doc.fields.map(f => f.id)));
+        const values = cleanValues(body.values, new Set(doc.fields.map(f => f.id)), MAX_IMG * 3);   // 6.10.12: 900KB (היה 1.8MB)
         const missing = doc.fields.filter(f => f.req && f.type !== 'name' && !values[f.id]);
         if (missing.length) return fail('יש שדות שעוד לא מולאו');
         for (const f of doc.fields) if (f.type === 'name') values[f.id] = { text: name };
+        // 6.10.12: תקרה יומית לכל חיבור (מונה אטומי ב-D1, gs:<hash>), לפני ה-list() היקר. בלי DB: ה-KV, כמו countShare
+        const gday = new Date().toISOString().slice(0, 10), gk = `gl:${await sha(clientIp(req))}:${gday}`;
+        const gN = await countShare(env, clientIp(req), gday, 'gs:');
+        const gUsed = gN == null ? +(await env.DOCS.get(gk) || 0) : gN - 1;
+        if (gUsed >= MAX_GROUP_IP) return fail('יותר מדי חתימות נשלחו היום מהחיבור הזה. אפשר לנסות שוב מחר.', 429);
+        if (gN == null) await env.DOCS.put(gk, String(gUsed + 1), { expirationTtl: 2 * 24 * 3600 });
         // 6.9.10: list() gives at most 1000 keys at a time, so the cap of 2000 was never reached: counted page by page
         let count = 0, cur;
         do { const r = await env.DOCS.list({ prefix: `r:${id}:`, limit: 1000, cursor: cur }); count += r.keys.length; cur = r.list_complete ? null : r.cursor; } while (cur && count < MAX_GROUP);

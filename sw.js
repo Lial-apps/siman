@@ -1,5 +1,5 @@
 // סימן — service worker: works offline, picks up new versions automatically
-const CACHE = 'siman-v163'; // 6.10.11 — תיקוני הביקורת השלישית: הקלטה, Excel, PowerPoint, PDF, שרתים
+const CACHE = 'siman-v164'; // 6.10.12 — תיקוני הביקורת הרביעית: שמירה בזמן עבודה, Excel, הקלטה, שרתים, OCR, המרה
 const ASSETS = ['./', './index.html', './manifest.webmanifest', './pdf.min.js', './pdf.worker.min.js',
   './pdf-lib.min.js', './fontkit.umd.min.js', './icon-192.png', './icon-512.png', './icon-maskable-512.png', './jszip.min.js', './pptxgen.min.js', './office.js', './office-edit.js', './word-editor.js', './excel-editor.js', './docx-preview.min.js', './html2canvas.min.js', './xlsx.mini.min.js', './font-secular-he.woff2', './font-secular-lat.woff2', './send.js', './siman-plus.js', './siman-guard.js', './siman-media.js', './ppt-editor.js', './office-ai.js', './office-translate.js', './a11y.js', './admin-panel.js', './font-rubik-400.ttf', './font-rubik-700.ttf', './font-alef-400.ttf', './font-alef-700.ttf', './siman-phone.css', './siman-phone.js', './siman-voice.js', './siman-asr-worker.js', './transformers.min.js', './siman-back.js', './siman-v7.css', './siman-v7.js', './siman-scan.js', './siman-merge.js', './siman-ux.js', './siman-nb.css', './siman-nb.js', './siman-ink.css', './siman-ink.js', './font-amatic-he.woff2', './font-amatic-lat.woff2', './font-amatic-cyr.woff2', './font-assistant-he.woff2', './font-assistant-lat.woff2', './siman-fill.js', './siman-pro.js', './siman-convert.js', './siman-home.js', './xl-charts.js'];
 
@@ -62,7 +62,8 @@ self.addEventListener('fetch', e => {
   // 6.10.7: גם קובצי הדיו (siman-ink) וקובצי json (רשימת מנועי התמלול) תמיד מהרשת קודם. הוסרו שמות של קובצי שרת שהדף לא טוען
   const isAppCode = /\/(siman-guard|office|office-edit|word-editor|excel-editor|send|siman-plus|ppt-editor|a11y|office-ai|office-translate|siman-voice|siman-asr-worker|siman-back|siman-scan|siman-merge|siman-ux|siman-fill|siman-convert|siman-pro|siman-home|admin-panel|siman-media|xl-charts)\.js$/.test(path) || /\/siman-(phone|v7|nb|ink)\.(css|js)$/.test(path) || /\.json$/.test(path);
   if (isAppCode) {
-    e.respondWith(fresh(req, req, e).then(r => { if (r.ok) { const copy = r.clone(); e.waitUntil(caches.open(CACHE).then(c => c.put(req, copy))); } return r; })
+    // 6.10.12: תשובת שגיאה מהשרת (404/500) לא מחליפה עותק שמור טוב
+    e.respondWith(fresh(req, req, e).then(r => { if (r.ok) { const copy = r.clone(); e.waitUntil(caches.open(CACHE).then(c => c.put(req, copy))); } if (r.status < 400) return r; return caches.match(req, { ignoreSearch: true }).then(h => h || r); })
       .catch(() => caches.match(req, { ignoreSearch: true }).then(h => h || fetch(req))));
     return;
   }
@@ -70,7 +71,8 @@ self.addEventListener('fetch', e => {
     // newest page when online, cached page when offline. Only the app itself is kept as the app page:
     // other pages (like sign.html, opened from a link) are kept under their own address
     const isApp = /\/(index\.html)?$/.test(path);
-    e.respondWith(fresh(req, isApp ? './index.html' : req, e).then(r => { if (r.ok) { const copy = r.clone(); e.waitUntil(caches.open(CACHE).then(c => c.put(isApp ? './index.html' : req, copy))); } return r; })
+    // 6.10.12: גם כאן, בשגיאה מהשרת מוצג הדף השמור אם יש
+    e.respondWith(fresh(req, isApp ? './index.html' : req, e).then(r => { if (r.ok) { const copy = r.clone(); e.waitUntil(caches.open(CACHE).then(c => c.put(isApp ? './index.html' : req, copy))); } if (r.status < 400) return r; return (isApp ? caches.match('./index.html') : caches.match(req)).then(h => h || r); })
       .catch(() => isApp ? caches.match('./index.html') : caches.match(req)));
     return;
   }

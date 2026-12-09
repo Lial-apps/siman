@@ -389,6 +389,8 @@ async function open(opts){
   busy(true,'טוען את המסמך…');
   try{
     const pdf=await pdfjs().getDocument({data:bytes.slice(0),isEvalSupported:false}).promise;u.pdf=pdf;u.pages=[];
+    /* 6.10.12: הניקוי נקבע מיד: סגירה בזמן הטעינה סוגרת את המסמך (קודם הוא נשאר בזיכרון והמשיך לצייר ולחפש תיבות ברקע) */
+    if(U!==u){pdf.destroy();return;}u.cleanup=()=>{if(u.io)u.io.disconnect();if(u.pdf)u.pdf.destroy();};
     const avail=Math.min(900,P.clientWidth-32);
     // 6.10.9: העמודים מצוירים אחד-אחד וכשמתקרבים אליהם בגלילה (קודם כולם בבת אחת: באייפד עם 25+ עמודים
     // נגמר זיכרון הקנבסים ועמודים יצאו ריקים), ובמסמך של יותר מ-15 עמודים ברזולוציה 1
@@ -409,10 +411,11 @@ async function open(opts){
       u.pages.push({vp,box,lay,page:pg});
       box._r={pg,cv,vp,sc,near:!io};if(io)io.observe(box);else{q.push(box._r);pump();}
     }
-  }catch(e){busy(false);u.dirty=false;close();throw new Error('לא הצלחתי לקרוא את המסמך: '+(e.message||e));}
+  }catch(e){if(U!==u)return;/* 6.10.12: המשתמש סגר בזמן הטעינה: לא סוגרים חלון אחר ולא מציגים שגיאה */busy(false);u.dirty=false;close();throw new Error('לא הצלחתי לקרוא את המסמך: '+(e.message||e));}
   busy(false);
   const side=u.body.querySelector('.s-side');
   try{u.targets=await findTargets(u.pages);}catch(_){u.targets=[];}
+  if(U!==u)return; // 6.10.12
   const TL={sig:'מקום לחתימה',name:'מקום לשם',date:'מקום לתאריך',text:'מקום לטקסט',check:'תיבת סימון'};
   const drawTargets=list=>{for(const t of list){const pgx=u.pages[t.page];let tg=pgx.box.querySelector('.s-tg');if(!tg){tg=document.createElement('div');tg.className='s-tg';pgx.box.insertBefore(tg,pgx.lay);}
     const el=document.createElement('div');el.className='s-t'+(t.kind==='check'?' chk':'');el.style.cssText=`left:${t.x*100}%;top:${t.y*100}%;width:${t.w*100}%;height:${t.h*100}%`;

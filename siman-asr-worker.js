@@ -149,7 +149,8 @@ async function handle(m) {
       try { text = await e.run(m.audio, m.lang); }
       catch (err) {
         // a graphics-card failure in the middle: once more on the processor
-        if (e.device !== 'wasm' && key !== 'acc') { try { await e.dispose(); } catch (_) {} E = await build(key, 'wasm'); text = await E.run(m.audio, m.lang); }
+        // 6.10.12: E מתאפס לפני הבנייה: אם גם המעבד לא נטען, הבקשה הבאה טוענת מחדש ולא רצה על מנוע שכבר נסגר
+        if (e.device !== 'wasm' && key !== 'acc') { try { await e.dispose(); } catch (_) {} E = null; E = await build(key, 'wasm'); text = await E.run(m.audio, m.lang); }
         else throw err;
       }
       postMessage({ id: m.id, text: String(text || '').trim(), ms: Math.round(performance.now() - t0) });

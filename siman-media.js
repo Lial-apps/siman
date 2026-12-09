@@ -419,7 +419,7 @@
     const e = extOf(it.name).toLowerCase();
     const mime = it.mime || MIME[e] || '';
     if ((it.k === 'video' || it.k === 'audio') && (!e || PLAYABLE.test(e) || /^(video|audio)\//.test(mime))) {
-      ovUrl = null;
+      // 6.10.12: בלי לאפס את ovUrl כאן: open() שבתוך play() סוגר את החלון הקודם ומשחרר את הכתובת שלו (לפני: לחיצה כפולה השאירה סרטון שלם בזיכרון)
       const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime || (it.k === 'audio' ? 'audio/mpeg' : 'video/mp4') }));
       play({ title: it.name || (it.k === 'audio' ? 'שמע' : 'סרטון'), blobUrl, name: it.name || ('video.' + (e || 'mp4')), bytes, mime });
       ovUrl = blobUrl;

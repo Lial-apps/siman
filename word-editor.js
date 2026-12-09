@@ -198,6 +198,8 @@ function ensureStyles(files){
 }
 function addRel(files,part,type,target,mode){
   const rp=relsPathOf(part);let s=txt(files,rp)||(XML_HEAD+'<Relationships xmlns="'+NS.rel+'"></Relationships>');
+  // 6.10.12: קובץ קשרים ריק שנסגר בעצמו (<Relationships …/>): נפתח, אחרת הקשר לא נוסף ונשאר r:id בלי יעד
+  s=s.replace(/<Relationships\b([^>]*?)\s*\/>\s*$/,(m,a)=>`<Relationships${a}></Relationships>`);
   const used=new Set([...s.matchAll(/Id="([^"]+)"/g)].map(m=>m[1]));let n=1,id;do id='rIdSm'+(n++);while(used.has(id));
   // 6.8: as a function: a link with "$&" in it (…?max=$&sort=…) was read as a replacement pattern and the file no longer opened
   s=s.replace('</Relationships>',()=>`<Relationship Id="${id}" Type="${type}" Target="${xmlAttr(target)}"${mode?` TargetMode="${mode}"`:''}/></Relationships>`);
@@ -205,6 +207,11 @@ function addRel(files,part,type,target,mode){
 }
 
 /* ---------- numbering: a bullet list and a numbered list for the ribbon ---------- */
+/* 6.10.12: סדר הסכמה: abstractNum לפני num, ושניהם לפני numIdMacAtCleanup (קובצי Word למק); קודם נוספו אחריו והקובץ נפתח כפגום */
+function numIns(s,xml,abs){
+  const i=s.search(abs?/<w:num\b|<w:numIdMacAtCleanup\b/:/<w:numIdMacAtCleanup\b/);
+  return i>=0?s.slice(0,i)+xml+s.slice(i):s.replace(/<\/w:numbering>\s*$/,xml+'</w:numbering>');
+}
 function ensureNumbering(files,docPart){
   let s=txt(files,'word/numbering.xml');
   if(!s){s=XML_HEAD+`<w:numbering xmlns:w="${W}"></w:numbering>`;
@@ -224,9 +231,8 @@ function ensureNumbering(files,docPart){
   const lvl=(i,kind)=>`<w:lvl w:ilvl="${i}"><w:start w:val="1"/><w:numFmt w:val="${kind==='b'?'bullet':fmt[i%3]}"/><w:lvlText w:val="${kind==='b'?bul[i%3]:`%${i+1}.`}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${720*(i+1)}" w:hanging="360"/></w:pPr>${kind==='b'?'<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial" w:hint="default"/></w:rPr>':''}</w:lvl>`;
   const abs=(id,kind)=>`<w:abstractNum w:abstractNumId="${id}"><w:multiLevelType w:val="hybridMultilevel"/><w:name w:val="${kind==='b'?'SimanBullets':'SimanNumbers'}"/>${[0,1,2,3,4,5,6,7,8].map(i=>lvl(i,kind)).join('')}</w:abstractNum>`;
   const absXml=abs(a1,'b')+abs(a2,'n');
-  const i=s.search(/<w:num\b/);
-  s=i>=0?s.slice(0,i)+absXml+s.slice(i):s.replace(/<\/w:numbering>\s*$/,absXml+'</w:numbering>');
-  s=s.replace(/<\/w:numbering>\s*$/,`<w:num w:numId="${n1}"><w:abstractNumId w:val="${a1}"/></w:num><w:num w:numId="${n2}"><w:abstractNumId w:val="${a2}"/></w:num></w:numbering>`);
+  s=numIns(s,absXml,true);
+  s=numIns(s,`<w:num w:numId="${n1}"><w:abstractNumId w:val="${a1}"/></w:num><w:num w:numId="${n2}"><w:abstractNumId w:val="${a2}"/></w:num>`);
   put(files,'word/numbering.xml',s);
   return{bullet:n1,decimal:n2,decAbs:a2};
 }
@@ -1885,7 +1891,9 @@ function listXml(list,ctx,lvl){
     // 6.10.11: הכול נכתב לפי הסדר: פסקאות, רשימות פנימיות, טבלאות, ו-DIV או טקסט שבין הפסקאות. קודם טבלה בתוך פריט
     // ברשימה (וגם DIV ליד פסקה, למשל מהדבקה מאתר) ירדו בשמירה בלי שום הודעה
     if(blocks.length){let first=true,loose=[];
-      const flush=()=>{if(loose.length){x+=exportContainer({childNodes:loose},ctx);loose=[];}};
+      // 6.10.12: קבוצה של BR או של תווים ריקים בלבד (<li><p>א</p><br></li>) לא נכתבת כפסקה ריקה נוספת, והכיוון נלקח מה-LI ולא מגוף המסמך
+      const blank=n=>n.nodeType!==1?!(n.nodeType===3&&n.data.replace(ZW,'').trim()):(n.tagName==='BR'||(!n.textContent.replace(ZW,'').trim()&&!isTok(n)&&![...n.querySelectorAll('*')].some(e=>e.tagName!=='BR'&&isTok(e))));
+      const flush=()=>{if(loose.length){if(!loose.every(blank))x+=exportContainer({childNodes:loose,host:li},ctx);loose=[];}};
       for(const c of [...li.childNodes]){
         if(c.nodeType===1&&PARA.test(c.tagName)&&c.tagName!=='LI'){flush();x+=paraXml(c,ctx,first?{list:{id,lvl}}:{});first=false;}
         else if(c.nodeType===1&&/^(UL|OL)$/.test(c.tagName)){flush();x+=listXml(c,ctx,Math.min(8,lvl+1));}
@@ -1953,11 +1961,11 @@ function liftBlocksIn(scope){
 }
 function exportContainer(container,ctx){
   let x='';let inl=[];
-  const host=container.nodeType===1?container:E.body;
+  const host=container.nodeType===1?container:(container.host||E.body);   // 6.10.12: host מפורש (LI) לצמתים שבין הפסקאות
   const flush=()=>{if(!inl.length)return;const nodes=inl;inl=[];
     if(!nodes.some(n=>n.nodeType===1||n.data.replace(ZW,'').trim()))return;
     const rtl=getComputedStyle(host).direction==='rtl';
-    x+=`<w:p><w:pPr>${rtl?'<w:bidi/>':''}</w:pPr>${runsOf(nodes,host,ctx)}</w:p>`;};
+    x+=`<w:p><w:pPr>${rtl?'<w:bidi/>':container.host?'<w:bidi w:val="0"/>':''}</w:pPr>${runsOf(nodes,host,ctx)}</w:p>`;};
   for(const n of [...container.childNodes]){
     if(n.nodeType===3){if(n.data.replace(ZW,'').trim()||inl.length)inl.push(n);continue;}
     if(n.nodeType!==1)continue;const tg=n.tagName;
@@ -2064,7 +2072,7 @@ async function buildDocx(){
   if(E.pageDirty)patchSect(sect);
   for(const r of newRefs.reverse()){const e=sect.ownerDocument.createElementNS(W,`w:${r.kind}Reference`);wSet(e,'type',r.type);e.setAttributeNS(NS.r,'r:id',r.rid);sect.insertBefore(e,sect.firstChild);}
   put(files,st.docPart,head+'<w:body>'+bodyXml+clean(ser(sect))+'</w:body></w:document>');
-  if(ctx.extra.length){const n=txt(files,'word/numbering.xml');put(files,'word/numbering.xml',n.replace(/<\/w:numbering>\s*$/,ctx.extra.join('')+'</w:numbering>'));}
+  if(ctx.extra.length){const n=txt(files,'word/numbering.xml');put(files,'word/numbering.xml',numIns(n,ctx.extra.join('')));}
   const z=new JSZip();for(const [p,b] of files)z.file(p,b);
   const bytes=await z.generateAsync({type:'uint8array',compression:'DEFLATE',compressionOptions:{level:6}});
   return{bytes,lost:ctx.lost,loss:ctx.loss};

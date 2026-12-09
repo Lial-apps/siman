@@ -270,6 +270,8 @@ function sideWorker() {
   return { ask: (m, tr) => new Promise((res, rej) => { const id = ++seq; wait.set(id, { res, rej }); w.postMessage(Object.assign({ id }, m), tr || []); }), end: () => { try { w.terminate(); } catch (_) {} for (const p of wait.values()) p.rej(abortErr()); wait.clear(); } };
 }
 async function diarize(pcm, K, onProg, opt) {
+  // 6.10.12: ביטול באמצע הפרדת הדוברים עוצר אותה גם כשהקלטה חיה מחזיקה את המנוע (אז ASR.stop לא סוגר אותו)
+  const sig = opt && opt.sig, halt = () => { if (sig && sig.aborted) throw abortErr(); };
   const n = lanes(), W0 = 10 * SR, H0 = 5 * SR;
   const offs = []; for (let o = 0; ; o += H0) { const last = o + W0 >= pcm.length; offs.push({ o, first: o === 0, last }); if (last) break; }
   if (n > 1 && offs.length > 4) {
@@ -281,24 +283,28 @@ async function diarize(pcm, K, onProg, opt) {
       const wins = new Array(offs.length), queue = offs.map((_, i) => i); let done = 0;
       await Promise.all(L.map(async lane => {
         while (queue.length) {
+          halt();
           const k = queue.shift(), f = offs[k]; const win = pcm.slice(f.o, Math.min(pcm.length, f.o + W0));
           try { const r = await lane.ask({ type: 'dz-win1', audio: win, offset: f.o / SR, first: f.first, last: f.last }, [win.buffer]); wins[k] = r.win; }
           catch (e) { if (lane.main) throw e; queue.push(k); return; }
           done++; if (onProg) onProg(done / offs.length);
         }
       }));
+      halt();
       return await ASR.call({ type: 'dz-end2', windows: wins, speakers: K || 0, minSpeakers: (opt && opt.minK) || 0, kind: (opt && opt.kind) || '' });
     } finally { side.forEach(sw => sw.end()); }
   }
   await ASR.call({ type: 'dz-begin' });
   const W = 10 * SR, H = 5 * SR;
   for (let o = 0, first = true; o < pcm.length; o += H, first = false) {
+    halt();
     const last = o + W >= pcm.length;
     const win = pcm.slice(o, Math.min(pcm.length, o + W));
     await ASR.call({ type: 'dz-win', audio: win, offset: o / SR, first, last }, [win.buffer]);
     if (onProg) onProg(Math.min(1, (o + W) / pcm.length));
     if (last) break;
   }
+  halt();
   return ASR.call({ type: 'dz-end', speakers: K || 0, minSpeakers: (opt && opt.minK) || 0, kind: (opt && opt.kind) || '' });
 }
 // 5.9.6: a two-channel call: in each 20 ms the louder side (by 6 dB) is speaking; short flickers are smoothed away
@@ -993,7 +999,8 @@ async function run() {
 }
 const STEPS = [['model', 'מכין את מנוע התמלול'], ['prep', 'קורא את השמע'], ['spk', 'מזהה מי מדבר'], ['tx', 'מתמלל במכשיר']];
 function workScreen(name, withSpk) {
-  show('work');
+  // 6.10.12: קובץ מהתור שמתחיל בזמן הקלטה לא מסתיר את מסך ההקלטה (כפתור הסיום נעלם, וההקלטה המשיכה בלי שרואים)
+  if (!(REC.mr && REC.mr.state !== 'inactive' && root.querySelector('#vxRec.on'))) show('work'); else say('מתמלל ברקע: ' + name);
   const s = root.querySelector('#vxWork');
   s.innerHTML = `<div class="vx-work"><h2>מתמלל</h2><div class="f">${esc(name)}</div>
     <ul class="vx-steps">${STEPS.filter(([k]) => k !== 'spk' || withSpk).map(([k, t]) => `<li data-s="${k}"><i></i><span>${t}</span><small></small></li>`).join('')}</ul>
@@ -1065,7 +1072,9 @@ async function transcribeFile(file, opts) {
   try {
     // the audio is kept on the device first: nothing is lost if something fails
     if (gone()) throw abortErr();
-    await DB.putAudio(id, file); await put(rec());
+    // 6.10.12: אין מקום לשמור הקלטה במכשיר: היא יורדת כקובץ (כמו בהקלטה של דובר אחד) ולא הולכת לאיבוד
+    try { await DB.putAudio(id, file); } catch (e) { if (opts.recId && dlFile(file, file.name || 'הקלטה.webm')) say('לא הצלחתי לשמור את ההקלטה באפליקציה (אולי אין מקום במכשיר). היא ירדה כקובץ: אפשר לתמלל אותו מ"קובץ"'); throw e; }
+    await put(rec());
     if (opts.recId) recDone(opts.recId);   // 6.10.9: ההקלטה שמורה בספרייה, החלקים הזמניים נמחקים
     // 1. the engine (downloaded once, then from the device)
     let spec = await engineFor(lang, quality);
@@ -1106,7 +1115,7 @@ async function transcribeFile(file, opts) {
         await ASR.dzLoad(p => { files[p.file] = p; const { l, t } = progressSum(files); if (t > 2e6 && l < t) { bar('spk', l / t); step('spk', 'now', 'הורדה חד-פעמית ' + mb(l) + ' מתוך ' + mb(t)); } });
         // "5 ומעלה" is at least 5 (a meeting of 7 stays 7)
         const K = spkMode === 'auto' || spkMode === '5' ? 0 : +spkMode, minK = spkMode === '5' ? 5 : 0;
-        const r = await diarize(pcm, K, f => { bar('spk', f); step('spk', 'now', Math.round(f * 100) + '%'); }, { minK, kind });
+        const r = await diarize(pcm, K, f => { bar('spk', f); step('spk', 'now', Math.round(f * 100) + '%'); }, { minK, kind, sig });
         if (sig.aborted) throw abortErr();
         if (r.turns && r.turns.length) parts = fillGaps(pcm, partsFromTurns(pcm, r.turns), r.turns);
         step('spk', 'done', r.speakers === 1 ? 'דובר אחד' : r.speakers + ' דוברים');
@@ -1805,10 +1814,16 @@ function trMenu(anchor) {
       const btn = root.querySelector('#vxTrBtn'); btn.disabled = true; btn.textContent = 'מתרגם…';
       const v = V;
       try {
-        const r = await call('translate', { target: l, segments: missing.map(i => V.segments[i].text) });
         const arr = have || new Array(v.segments.length).fill(null);
-        missing.forEach((i, k) => { arr[i] = r.segments[k]; });
-        v.tr[l] = arr; keepFor(v); count('voice_translate');   // 6.10.9: התרגום נשמר בתמליל שתורגם
+        // 6.10.12: השרת מתרגם עד 3000 שורות בבקשה: נשלח במנות, אחרת השורות שאחרי 3000 נשארו בלי תרגום בשקט. מנה שתורגמה נשמרת מיד
+        for (let o = 0; o < missing.length; o += 3000) {
+          const part = missing.slice(o, o + 3000);
+          if (missing.length > 3000) btn.textContent = 'מתרגם… ' + Math.round(o / missing.length * 100) + '%';
+          const r = await call('translate', { target: l, segments: part.map(i => v.segments[i].text) });
+          part.forEach((i, k) => { arr[i] = (r.segments || [])[k]; });
+          v.tr[l] = arr; keepFor(v);   // 6.10.9: התרגום נשמר בתמליל שתורגם
+        }
+        count('voice_translate');
       } catch (e) { say(friendly(e)); btn.disabled = false; updTrBtn(); return; }
       btn.disabled = false;
       if (V !== v) return;
@@ -1952,7 +1967,8 @@ async function startRec2() {
   const types = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm'];
   REC.mime = types.find(t => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t)) || '';
   REC.mr = new MediaRecorder(REC.stream, REC.mime ? { mimeType: REC.mime, audioBitsPerSecond: 48000 } : undefined);
-  Object.assign(REC, { chunks: [], acc: 0, pend: [], pendLen: 0, off: 0, floor: [], segs: [], chain: Promise.resolve(), engineOk: false, spec: null, cancel: false, abandon: false, stopping: false, dur: 0, marks: [], lang: prefs.lang || 'he', kind: prefs.kind, spk: String(prefs.spk || 'auto') });
+  // 6.10.12: gen = מספר ההקלטה. הקלטה קודמת שעוד נשמרת (finishRec מחכה ל-chain) לא כותבת לשדות של החדשה
+  Object.assign(REC, { gen: (REC.gen || 0) + 1, chunks: [], acc: 0, pend: [], pendLen: 0, off: 0, floor: [], segs: [], chain: Promise.resolve(), engineOk: false, spec: null, cancel: false, abandon: false, stopping: false, dur: 0, marks: [], lang: prefs.lang || 'he', kind: prefs.kind, spk: String(prefs.spk || 'auto') });
   REC.mr.ondataavailable = e => { if (e.data && e.data.size) REC.chunks.push(e.data); };
   REC.mr.onstop = finishRec;
   // 5.9.6: the microphone cut off (a phone call came in, the earphones were taken out): what was recorded is kept
@@ -1984,27 +2000,33 @@ async function startRec2() {
   };
   REC.mr.start(1000); REC.t0 = Date.now();
   // 6.10.9: כל 10 שניות מה שהוקלט נשמר במכשיר (אם האפליקציה נסגרת, ההקלטה לא אובדת)
-  Object.assign(REC, { rid: uid(), saved: 0, seq: 0, started: Date.now() }); recLock(REC.rid);
+  Object.assign(REC, { rid: uid(), kp: { saved: 0, seq: 0 }, started: Date.now() }); recLock(REC.rid);   // 6.10.12: kp = מצב הגיבוי של ההקלטה הזו בלבד
   clearInterval(REC.keepT); REC.keepT = setInterval(recKeep, 10000);
   REC.timer = setInterval(() => { const t = (REC.acc + (REC.mr && REC.mr.state === 'recording' ? Date.now() - REC.t0 : 0)) / 1000; const x = root.querySelector('#vxRecT'); if (x) x.textContent = clock(t); }, 250);
   try { REC.lock = await navigator.wakeLock.request('screen'); } catch (_) {}
   capture();
   // the engine starts while the recording runs (the first time it is downloaded)
-  const files = {}; const note = root.querySelector('#vxRecE');
-  REC.engine = engineFor(REC.lang, prefs.quality).then(spec => (REC.spec = spec, ASR.load(spec, p => { files[p.file] = p; const { l, t } = progressSum(files); if (t > 2e6 && note) note.textContent = 'מוריד את מנוע התמלול (פעם אחת): ' + Math.round(l / t * 100) + '%'; })))
-    .then(() => { REC.engineOk = true; if (note) note.textContent = ''; }, e => { REC.engineOk = false; if (note) note.textContent = 'מנוע התמלול לא נטען (' + friendly(e) + '). ההקלטה נשמרת ותתומלל אחר כך.'; });
+  const files = {}; const note = root.querySelector('#vxRecE'), g = REC.gen;
+  // 6.10.12: המנוע מחזיר את ה-spec של ההקלטה הזו (null אם לא נטען), ומנוע של הקלטה קודמת לא מסמן את החדשה כמוכנה
+  REC.engine = engineFor(REC.lang, prefs.quality).then(spec => { if (REC.gen === g) REC.spec = spec; return ASR.load(spec, p => { files[p.file] = p; const { l, t } = progressSum(files); if (t > 2e6 && note) note.textContent = 'מוריד את מנוע התמלול (פעם אחת): ' + Math.round(l / t * 100) + '%'; }).then(() => spec); })
+    .then(spec => { if (REC.gen === g) { REC.engineOk = true; if (note) note.textContent = ''; } return spec; }, e => { if (REC.gen === g) { REC.engineOk = false; if (note) note.textContent = 'מנוע התמלול לא נטען (' + friendly(e) + '). ההקלטה נשמרת ותתומלל אחר כך.'; } return null; });
   REC.cutT = setInterval(() => liveCut(false), 1000);
   addEventListener('beforeunload', recGuard);
 }
-const recGuard = e => { if (REC.mr && REC.mr.state !== 'inactive') { e.preventDefault(); e.returnValue = ''; } };
+// 6.10.12: גם בזמן שההקלטה נשמרת אחרי "סיום" (REC.fin) האזהרה בסגירה נשארת. לפני: REC.mr התאפס מיד והאזהרה לא פעלה
+const recGuard = e => { if ((REC.mr && REC.mr.state !== 'inactive') || REC.fin > 0) { e.preventDefault(); e.returnValue = ''; } };
 // 6.10.9: שומר במכשיר את החלקים החדשים של ההקלטה ואת פרטיה
 function recKeep() {
   const rid = REC.rid; if (!rid) return;
-  const n = REC.chunks.length, from = REC.saved, ch = REC.chunks.slice(from, n), mime = (REC.mr && REC.mr.mimeType) || REC.mime || 'audio/webm';
+  const mime = (REC.mr && REC.mr.mimeType) || REC.mime || 'audio/webm';
   const dur = REC.dur || (REC.acc + (REC.mr && REC.mr.state === 'recording' ? Date.now() - REC.t0 : 0)) / 1000;   /* 6.10.11: בגיבוי האחרון: האורך שנמדד בסיום */
-  let p = Promise.resolve(REC.keepP).catch(() => {}).then(() => DB.recPut(rid, 'm', { rid, meta: true, mime, lang: REC.lang, kind: REC.kind, spk: REC.spk, marks: (REC.marks || []).slice(), dur, started: REC.started, alive: Date.now() }));
-  if (n > from) p = p.then(() => DB.recPut(rid, 'p' + String(REC.seq).padStart(6, '0'), { rid, blob: new Blob(ch, { type: mime.split(';')[0] }) }))
-    .then(() => { if (REC.rid === rid) { REC.seq++; REC.saved = n; } });
+  /* 6.10.12: הפרטים נלקחים עכשיו, והחלק הבא נחשב רק אחרי שהגיבוי הקודם נגמר (kp וה-chunks של ההקלטה הזו). לפני: גיבוי שחיכה
+     לקודם כתב שוב את אותם חלקים (השמע שוחזר כפול), והקלטה חדשה שהתחילה בינתיים דרסה את p000000 של הקודמת */
+  const K = REC.kp, chunks = REC.chunks, meta = { rid, meta: true, mime, lang: REC.lang, kind: REC.kind, spk: REC.spk, marks: (REC.marks || []).slice(), dur, started: REC.started, alive: Date.now() };
+  let p = Promise.resolve(REC.keepP).catch(() => {}).then(() => DB.recPut(rid, 'm', meta)).then(() => {
+    const n = chunks.length; if (n <= K.saved) return;
+    return DB.recPut(rid, 'p' + String(K.seq).padStart(6, '0'), { rid, blob: new Blob(chunks.slice(K.saved, n), { type: mime.split(';')[0] }) }).then(() => { K.seq++; K.saved = n; });
+  });
   REC.keepP = p = p.catch(e => console.warn('rec keep', e));
   return p;
 }
@@ -2018,6 +2040,10 @@ function recLock(rid) {
   try { if (navigator.locks) navigator.locks.request('siman-rec-' + rid, () => p).catch(() => {}); } catch (_) {}
 }
 const recUnlock = rid => { const free = recLocks.get(rid); recLocks.delete(rid); if (free) free(); };
+// 6.10.12: מוריד הקלטה כקובץ כשאין מקום לשמור אותה באפליקציה (true = ההורדה התחילה)
+function dlFile(f, name) {
+  try { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); return true; } catch (_) { return false; }
+}
 // the microphone is also read as raw sound (16 kHz) for the engine; the recording file is for listening
 function capture() {
   try {
@@ -2064,16 +2090,20 @@ function liveCut(final) {
   const sp = speech(E, 0, Math.min(E.length, e), thr);
   if (sp) {
     const audio = piece.slice(sp[0] * F, sp[1] * F), start = (base + sp[0] * F) / SR, end = (base + sp[1] * F) / SR;
+    // 6.10.12: הקטע שייך להקלטה הזו (gen, segs, שפה, מנוע). התחילה הקלטה חדשה לפני שהקודמת נשמרה: הקטע לא נכתב לחדשה,
+    //   והרשימה מסומנת cut כדי ש-finishRec של הקודמת יתמלל את כל הקובץ מחדש במקום לשמור תמליל חסר
+    const g = REC.gen, eng = REC.engine, segs = REC.segs, lang = REC.lang, kind = REC.kind;
     REC.chain = REC.chain.then(async () => {
-      await REC.engine; if (!REC.engineOk || REC.abandon) return;
+      const spec = await eng; if (REC.gen !== g) { segs.cut = true; return; } if (!spec || REC.abandon) return;
       // 6.10.11: נשלח עותק, כדי שאם המנוע נסגר באמצע (ביטול של קובץ שמשתמש באותו עובד) אפשר לשלוח את הקטע עוד פעם
-      let r; try { r = await ASR.text(audio.slice(), REC.lang, REC.spec); } catch (e) { if (!e || e.name !== 'AbortError' || REC.abandon) throw e; r = await ASR.text(audio, REC.lang, REC.spec); }
-      const text = clean(r.text, REC.kind);
+      let r; try { r = await ASR.text(audio.slice(), lang, spec); } catch (e) { if (REC.gen !== g) { segs.cut = true; return; } if (!e || e.name !== 'AbortError' || REC.abandon) throw e; r = await ASR.text(audio, lang, spec); }
+      const text = clean(r.text, kind);
       if (!text) return;
-      REC.segs.push({ spk: 'spk_1', start, end, text });
+      segs.push({ spk: 'spk_1', start, end, text });
+      if (REC.gen !== g) return;
       const box = root.querySelector('#vxLive') || root.querySelector('#vxWorkLive');
       if (box) { box.append(el('p', '', esc(text))); while (box.children.length > 30) box.firstChild.remove(); box.scrollTop = box.scrollHeight; }
-    }).catch(err => console.warn(err));
+    }).catch(err => { if (REC.gen !== g) segs.cut = true; console.warn(err); });
   }
   if (final && REC.pendLen) liveCut(true);
 }
@@ -2086,7 +2116,9 @@ function stopRec() {
 }
 async function finishRec() {
   // 6.8: the "do not close" guard stays until the recording is really saved (before: it was dropped at once, and closing the app while the last sentences were written lost the whole recording without a word)
-  clearInterval(REC.timer); clearInterval(REC.cutT); const unguard = () => removeEventListener('beforeunload', recGuard);
+  // 6.10.12: REC.fin סופר הקלטות שעוד נשמרות. unguard פעם אחת בלבד, ולא מוריד את האזהרה של הקלטה חדשה שכבר רצה
+  clearInterval(REC.timer); clearInterval(REC.cutT); REC.fin = (REC.fin || 0) + 1; let guarded = true;
+  const unguard = () => { if (!guarded) return; guarded = false; REC.fin--; if (!REC.fin && !REC.mr) removeEventListener('beforeunload', recGuard); };
   // 6.10.11: גיבוי אחרון של כל ההקלטה לפני שמפסיקים לגבות (אם היא מחכה בתור והאפליקציה נסגרת, לא הולכות 10 שניות)
   clearInterval(REC.keepT); REC.stopping = false; if (!REC.cancel) recKeep(); const rid = REC.rid; REC.rid = '';   // 6.10.9
   try { REC.stream.getTracks().forEach(t => t.stop()); } catch (_) {}
@@ -2100,24 +2132,32 @@ async function finishRec() {
   const d = new Date(), name = `הקלטה ${d.toLocaleDateString('he-IL')} ${d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}.${x}`.replace(/[\\/:]/g, '-');
   const f = new File(chunks, name, { type: mime.split(';')[0] });
   count('voice_record');
+  // 6.10.12: כל מה שנקרא אחרי ההמתנה נלקח עכשיו: הקלטה חדשה שמתחילה בינתיים מאפסת את השדות של REC
+  const g = REC.gen, dur = REC.dur || null, kind = REC.kind, lang = REC.lang, spk = REC.spk, marks = (REC.marks || []).slice(), live = REC.segs;
+  const later = () => { JOB.queue.push({ file: f, opts: { duration: dur, kind, lang, spk, marks: marks.slice(), recId: rid } }); if (!JOB.busy) run(); };
+  const mine = () => REC.gen === g && !REC.mr;   // אין הקלטה חדשה על המסך
   // the engine never loaded (e.g. no internet the first time): the file is transcribed later, like any file
-  if (!REC.engineOk || REC.spk !== '1') { unguard(); REC.abandon = true; REC.pend = []; REC.pendLen = 0; JOB.queue.push({ file: f, opts: { duration: REC.dur || null, kind: REC.kind, lang: REC.lang, spk: REC.spk, marks: REC.marks.slice(), recId: rid } }); if (!JOB.busy) run(); return; }
+  if (!REC.engineOk || spk !== '1') { unguard(); REC.abandon = true; REC.pend = []; REC.pendLen = 0; later(); return; }
   // 6.8: if saving fails (no room on the device), the recording is handed to the person as a file instead of being lost behind a spinner
-  const rescue = e => { console.error(e); unguard(); try { const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); } catch (_) {} say('לא הצלחתי לשמור את ההקלטה באפליקציה (אולי אין מקום במכשיר). היא ירדה כקובץ: אפשר לתמלל אותו מ"קובץ"'); show('new'); };
+  const rescue = e => { console.error(e); unguard(); dlFile(f, name); say('לא הצלחתי לשמור את ההקלטה באפליקציה (אולי אין מקום במכשיר). היא ירדה כקובץ: אפשר לתמלל אותו מ"קובץ"'); if (mine()) show('new'); };
+  let id;
   try {
   liveCut(true);
   show('work');
   const w = root.querySelector('#vxWork');
   w.innerHTML = `<div class="vx-work"><h2>מסיים לתמלל</h2><div class="f">${esc(name)}</div><div class="vx-wait" style="justify-content:center"><i></i>כותב את המשפטים האחרונים…</div></div>`;
   await REC.chain;
-  if (!REC.segs.length && (REC.dur || 0) > 3) { unguard(); JOB.queue.push({ file: f, opts: { duration: REC.dur || null, kind: REC.kind, lang: REC.lang, spk: REC.spk, marks: REC.marks.slice(), recId: rid } }); if (!JOB.busy) run(); return; }
-  const id = uid();
-  const segs = normalize(REC.segs.sort((a, b) => a.start - b.start));
-  const item = { id, title: name.replace(/\.[a-z0-9]+$/i, ''), fileName: name, created: Date.now(), updated: Date.now(), kind: REC.kind, lang: REC.lang, duration: REC.dur || null,
-    segments: segs, speakers: speakersOf(segs, {}), analysis: null, tr: {}, chat: [], tasksDone: {}, status: segs.length ? 'ready' : 'failed', error: segs.length ? '' : 'לא נשמע דיבור בהקלטה', engine: 'local', marks: REC.marks.slice() };
+  // 6.10.12: live.cut = הקלטה חדשה התחילה וחלק מהקטעים לא נכתבו: כל הקובץ מתומלל מחדש
+  if ((!live.length && (dur || 0) > 3) || live.cut) { unguard(); later(); return; }
+  id = uid();
+  const segs = normalize(live.sort((a, b) => a.start - b.start));
+  const item = { id, title: name.replace(/\.[a-z0-9]+$/i, ''), fileName: name, created: Date.now(), updated: Date.now(), kind, lang, duration: dur,
+    segments: segs, speakers: speakersOf(segs, {}), analysis: null, tr: {}, chat: [], tasksDone: {}, status: segs.length ? 'ready' : 'failed', error: segs.length ? '' : 'לא נשמע דיבור בהקלטה', engine: 'local', marks: marks.slice() };
   starMarks(item);
   await DB.putAudio(id, f); await DB.put(item); unguard(); recDone(rid); refreshCount();
   } catch (e) { rescue(e); return; }
+  // 6.10.12: הקלטה חדשה רצה: לא מחליפים את המסך שלה
+  if (!mine()) { say('ההקלטה הקודמת נשמרה בספרייה'); return; }
   await openItem(id);
 }
 
@@ -2479,19 +2519,20 @@ function transcriptDocx() {
 async function minutesDocx() {
   if (!cloudOk('כתיבת פרוטוקול מסודר')) return;
   const box = root.querySelector('#vxMinutes'); if (box) { box.disabled = true; box.textContent = 'כותב פרוטוקול…'; }
+  const V0 = V;   // 6.10.12: הפרוטוקול נבנה מהתמליל שביקש אותו, גם אם בינתיים נפתח תמליל אחר (לפני: הכותרת, התאריך והשם נלקחו מהתמליל החדש)
   try {
-    const sp = {}; Object.keys(V.speakers).forEach(k => { sp[k] = spkName(V, k); });
-    const r = await call('minutes', { transcript: forAi(V), meta: { speakers: sp, date: dayStr(V.created) } });
+    const sp = {}; Object.keys(V0.speakers).forEach(k => { sp[k] = spkName(V0, k); });
+    const r = await call('minutes', { transcript: forAi(V0), meta: { speakers: sp, date: dayStr(V0.created) } });
     let m = r.minutes || {};
-    const rtl = isRtl(V.lang) || (!V.lang && guessRtl(plain(V.segments)));
+    const rtl = isRtl(V0.lang) || (!V0.lang && guessRtl(plain(V0.segments)));
     const P = (runs, o) => para(runs, o, rtl), R = (t, o) => wrun(t, o, rtl);
     const out = [];
     /* 6.10.11: השרת מחזיר JSON חופשי, אז שדה שהגיע כמחרוזת הופך לרשימה ולא מפיל את הייצוא */
     const arr = v => Array.isArray(v) ? v : v ? [v] : [];
-    m = { ...m, participants: arr(m.participants).map(String), topics: arr(m.topics).map(t => typeof t === 'string' ? { title: t } : t), tasks: arr(m.tasks).map(t => typeof t === 'string' ? { what: t } : t) };
+    m = { ...m, participants: arr(m.participants).map(String), topics: arr(m.topics).map(t => typeof t === 'string' ? { title: t } : t || {}), tasks: arr(m.tasks).map(t => typeof t === 'string' ? { what: t } : t || {}) };   // 6.10.12: גם null ברשימה
     out.push(P([R('פרוטוקול', { size: 22, color: '#5D6982' })], { after: 0 }));
-    out.push(P([R(m.title || V.title, { b: true, size: 40 })], { style: 'Title', border: true, after: 120 }));
-    out.push(P([R('תאריך: ', { b: true }), R(dayStr(V.created))], { after: 40 }));
+    out.push(P([R(m.title || V0.title, { b: true, size: 40 })], { style: 'Title', border: true, after: 120 }));
+    out.push(P([R('תאריך: ', { b: true }), R(dayStr(V0.created))], { after: 40 }));
     if (m.participants && m.participants.length) out.push(P([R('משתתפים: ', { b: true }), R(m.participants.join(', '))], { after: 240 }));
     (m.topics || []).forEach((t, k) => {
       out.push(P([R(`${k + 1}. ${t.title || ''}`, { b: true, size: 28 })], { style: 'Heading1', keep: true }));
@@ -2504,9 +2545,9 @@ async function minutesDocx() {
     }
     if (m.next) out.push(P([R('המשך: ', { b: true }), R(m.next)], { before: 200 }));
     out.push(P([R('נכתב בסימן מתוך הקלטת הישיבה', { size: 16, color: '#8A93A6' })], { before: 360, center: true }));
-    const bytes = await buildDocx(out.join(''), rtl, m.title || V.title);
+    const bytes = await buildDocx(out.join(''), rtl, m.title || V0.title);
     count('voice_minutes');
-    const name = 'פרוטוקול - ' + safeName() + '.docx';
+    const name = 'פרוטוקול - ' + safeName(V0.title) + '.docx';
     if (typeof openWordEditor === 'function' && confirm('הפרוטוקול מוכן. לפתוח אותו בעורך Word של סימן? (ביטול = הורדה)')) { close(); await openWordEditor(bytes, name); }
     else if (typeof saveBytes === 'function') await saveBytes(name, bytes, 'docx'); else download(name, bytes);
   } catch (e) { say(friendly(e)); }
@@ -2618,19 +2659,28 @@ async function recRecover() {
     const g = by.get(v.rid) || { meta: null, parts: [] }; by.set(v.rid, g);
     if (v.meta) g.meta = v; else if (v.blob) g.parts.push(v.blob);
   }
+  let dlOnce = false;
   for (const [rid, g] of by) {
     if (!g.parts.length) { recDone(rid); continue; }
     const m = g.meta || {};
     if (!confirm('נמצאה הקלטה שלא הסתיימה' + (m.dur ? ' (' + longDur(m.dur) + ')' : '') + '. לשמור אותה בספרייה ולתמלל אותה?')) { if (confirm('למחוק את ההקלטה הזו מהמכשיר?')) recDone(rid); continue; }
     const mime = m.mime || 'audio/webm', x = /mp4/.test(mime) ? 'm4a' : /ogg/.test(mime) ? 'ogg' : 'webm', d = new Date(m.started || Date.now());
     const name = `הקלטה ${d.toLocaleDateString('he-IL')} ${d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' })}.${x}`.replace(/[\\/:]/g, '-');
-    const id = uid();
+    const id = uid(), file = new File(g.parts, name, { type: mime.split(';')[0] }); let kept = false;
     try {
-      await DB.putAudio(id, new File(g.parts, name, { type: mime.split(';')[0] }));
+      await DB.putAudio(id, file);
       await DB.put({ id, title: name.replace(/\.[a-z0-9]+$/i, ''), fileName: name, created: m.started || Date.now(), updated: Date.now(), kind: m.kind || prefs.kind, lang: m.lang || 'he', spk: m.spk || 'auto', duration: m.dur || null,
         segments: [], speakers: {}, analysis: null, tr: {}, chat: [], tasksDone: {}, status: 'failed', error: 'ההקלטה נקטעה לפני הסיום. אפשר לתמלל אותה', engine: 'local', marks: m.marks || [] });
+      kept = true;
       await DB.recClear(rid);
-    } catch (e) { console.error(e); say('לא הצלחתי לשמור את ההקלטה שלא הסתיימה'); continue; }
+    } catch (e) {
+      console.error(e);
+      // 6.10.12: אין מקום בספרייה: ההקלטה יורדת כקובץ (לפני: לא הוצעה הורדה בכלל)
+      //   רק הורדה אחת בכל פתיחה: דפדפן עלול לחסום הורדה שנייה בלי לחיצה.
+      //   החלקים הזמניים לא נמחקים כאן: הורדה בלי לחיצה עלולה להיחסם בשקט (למשל באייפון). בפתיחה הבאה אפשר לבחור "למחוק"
+      if (!kept) { DB.del(id).catch(() => {}); if (!dlOnce && dlFile(file, name)) { dlOnce = true; say('לא היה מקום לשמור את ההקלטה שלא הסתיימה באפליקציה. היא ירדה כקובץ: אפשר לתמלל אותו מ"קובץ"'); continue; } }
+      say('לא הצלחתי לשמור את ההקלטה שלא הסתיימה'); continue;
+    }
     refreshCount();
     if (open('work')) retry(id);
   }

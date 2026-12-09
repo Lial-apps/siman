@@ -54,7 +54,7 @@ async function tokState(rec, tok) {
 // 6.10.11: מונים אטומיים ב-D1 (env.DB = אותו מסד של siman-ai, הטבלה ai_usage) — לכל כתובת IP לשעה.
 // day = השעה ב-UTC ("2026-12-08T13"), כך שהניקוי של siman-ai (day < לפני 3 ימים) מוחק גם אותם.
 // מחזיר את המספר אחרי ההוספה, או null כשאין DB או שה-DB לא עונה (ואז ההתנהגות כמו קודם).
-const LIM = { reg: 120, status: 300, adminFails: 10 };   // לשעה, לכל כתובת IP (120: כיתה שלמה מאחורי אותה רשת)
+const LIM = { reg: 120, status: 300, adminFails: 10, del: 60 };   // 6.10.12: del — מחיקות   // לשעה, לכל כתובת IP (120: כיתה שלמה מאחורי אותה רשת)
 let usageReady = null;
 const hourNow = () => new Date().toISOString().slice(0, 13);
 async function bump(env, k, w = 1, hour = hourNow()) {
@@ -154,14 +154,18 @@ export default {
       rec.last = now;
       rec.ver = String(d.ver || '').slice(0, 12);
       if (rec.lastDay !== day) { rec.days = (rec.days || 0) + 1; rec.lastDay = day; }
-      const usage = rec.usage || {};
+      const usage = rec.usage && typeof rec.usage === 'object' ? rec.usage : {};
       const counts = d.counts && typeof d.counts === 'object' ? d.counts : {};
-      let n = 0;
+      let n = 0, size = Object.keys(usage).length;
       for (const [k, v] of Object.entries(counts)) {
         if (n++ > 80) break;
         const name = String(k).replace(/[^a-z0-9_]/gi, '').slice(0, 30);
         const val = Math.max(0, Math.min(10000, parseInt(v, 10) || 0));
-        if (name && val) usage[name] = (usage[name] || 0) + val;
+        if (!name || !val || name === '__proto__') continue;
+        // 6.10.12: Object.hasOwn — שם כמו constructor / toString קרא ערך בירושה והפך למחרוזת;
+        // ושם חדש נוסף רק כשיש פחות מ-150 שמות (קודם הרשומה גדלה בלי סוף, 80 שמות חדשים בכל קריאה)
+        if (Object.hasOwn(usage, name)) usage[name] = (+usage[name] || 0) + val;
+        else if (size < 150) { usage[name] = val; size++; }
       }
       rec.usage = usage;
       if (adminMails(env).includes(mail)) rec.plan = 'admin';
@@ -172,10 +176,14 @@ export default {
     // account deletion from the app's settings
     if (url.pathname === '/delete' && req.method === 'POST') {
       if (!ALLOWED.includes(origin)) return new Response('forbidden', { status: 403, headers: cors });
+      // 6.10.12: מגבלה לכל כתובת IP לשעה (כמו /register), לפני כל גישה ל-KV
+      const dn = await bump(env, 'rd:' + clientIp(req));
+      if (dn != null && dn > LIM.del) return new Response('too many', { status: 429, headers: cors });
       const d = await readBody(req);
       const mail = cleanMail(d && d.mail);
       if (!validMail(mail)) return new Response('bad mail', { status: 400, headers: cors });
       const rec = await env.USERS.get('u:' + mail, 'json');
+      if (!rec) return json({ ok: true });   // 6.10.12: אין רשומה — אין מה למחוק (בלי כתיבה מיותרת ל-KV)
       // 6.10.11: מחיקה רק עם הקוד של המכשיר ('ok'). קודם רשומה ישנה בלי קוד ('new') נמחקה לפי המייל לבדו.
       if (rec && (await tokState(rec, d.tok)) !== 'ok') return json({ error: 'other device' }, 403);
       await env.USERS.delete('u:' + mail);
@@ -207,7 +215,7 @@ export default {
         return { mail: v.mail, name: v.name || '', news: !!v.news, platform: v.platform || '', lang: v.lang || '',
           first: v.first || '', last: v.last || '', trialStart: v.trialStart || '',
           trialEnd: v.trialStart ? addMonths(v.trialStart, TRIAL_MONTHS) : '', days: v.days || 0, ver: v.ver || '',
-          plan: v.plan || '', usage: u, total: Object.values(u).reduce((a, b) => a + b, 0) };
+          plan: v.plan || '', usage: u, total: Object.values(u).reduce((a, b) => a + (+b || 0), 0) };   // 6.10.12: ערך שאינו מספר (רשומה ישנה) לא הופך את הסכום למחרוזת
       });
       return new Response(JSON.stringify({ users, cursor: r.list_complete ? null : r.cursor, at: new Date().toISOString() }),
         { headers: { ...cors, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });

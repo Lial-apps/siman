@@ -688,7 +688,7 @@ async function zipAll() {
 async function openMany(items) {
   if (!items.length) return;
   if (typeof needReg === 'function' && needReg()) { const it = items[0]; openFile(it.f || await it.h.getFile(), it.h || null); return; }
-  const room = MAX_TABS - TB.list.length;
+  const room = Math.max(0, MAX_TABS - TB.list.length);   /* 6.10.12: יותר מ-12 לשוניות (מעורך): slice עם מספר שלילי פתח כמעט את כל הקבצים */
   if (items.length > room) { toast(`נפתחים ${room} הקבצים הראשונים (עד ${MAX_TABS} יחד)`); items = items.slice(0, room); }
   for (const it of items) { try { await openFile(it.f || await it.h.getFile(), it.h || null); } catch (e) { console.error(e); } }
 }
@@ -1621,8 +1621,10 @@ const SC = {
     try {
       const d = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
       const n = Math.min(this.room(), d.numPages);
-      for (let i = 1; i <= n; i++) { this.wait(`מכין עמוד ${i} מתוך ${n}…`); this.tray.push(await pageToJpeg(await d.getPage(i))); }
-      d.destroy(); this.showTray();
+      /* 6.10.12: המסמך נסגר גם כשעמוד נכשל באמצע (קודם הוא נשאר בזיכרון) */
+      try { for (let i = 1; i <= n; i++) { this.wait(`מכין עמוד ${i} מתוך ${n}…`); this.tray.push(await pageToJpeg(await d.getPage(i))); } }
+      finally { d.destroy(); }
+      this.showTray();
       if (d.numPages > n) this.note(`נוספו ${n} עמודים: אפשר עד 30 עמודים בקובץ אחד`);
     } catch (e) { console.error(e); this.showTray(); this.note(e && e.name === 'PasswordException' ? 'הקובץ מוגן בסיסמה' : 'לא הצלחתי לפתוח את ה-PDF'); }
   },
@@ -2055,12 +2057,14 @@ const CK = {
   },
   async fromDoc() {
     if (!S.doc) return; const list = this.work, n = Math.min(this.room('work'), S.pages.length);
-    for (let i = 0; i < n; i++) {
+    /* 6.10.12: עמוד שנכשל לא משאיר את החלון על "מכין…" בלי כפתורים */
+    let err = null;
+    try { for (let i = 0; i < n; i++) {
       this.wait(`מכין את הקובץ הפתוח: עמוד ${i + 1} מתוך ${n}…`);
       const P = S.pages[i]; const it = await pageToJpeg(P.page); let t = ''; try { t = await pageText(i); } catch (_) {}
       it.label = 'הקובץ הפתוח · ' + (i + 1); it.fromDoc = true; if (t && t.replace(/\s/g, '').length > 30) it.text = t; list.push(it);
-    }
-    this.draw();
+    } } catch (e) { console.error(e); err = e; }
+    this.draw(); if (err) this.note('הכנת העמודים נכשלה: ' + (err.message || err));
   },
   // the frame of a photo (four corners) — the same tool as in the scanner
   frame(part, i) {

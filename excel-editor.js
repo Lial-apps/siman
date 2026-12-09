@@ -77,9 +77,9 @@ function colorOf(el,theme,def){
   const rgb=el.getAttribute('rgb');let h=null;
   if(rgb){h=rgb.slice(-6).toUpperCase();if(!/^[0-9A-F]{6}$/.test(h))return def;}/* 6.10.11: צבע שאינו הקס תקין לא נכנס ל-style (הוא נכתב בתוך innerHTML) */
   else if(el.hasAttribute('theme'))h=theme[+el.getAttribute('theme')]||def;
-  if(h&&!/^[0-9A-F]{6}$/i.test(h))return def;
   else if(el.hasAttribute('indexed')){const i=+el.getAttribute('indexed');h=i===64?def:i===65?'FFFFFF':IDX[i]||def;}
-  if(!h)return def;return tintHex(h,+el.getAttribute('tint')||0);
+  /* 6.10.12: הבדיקה אחרי כל השרשרת, כדי ש-indexed לא ייבדק גם כש-rgb או theme כבר נמצאו */
+  if(!h||!/^[0-9A-F]{6}$/i.test(h))return def;return tintHex(h,+el.getAttribute('tint')||0);
 }
 
 /* ------------------------------------------------------------ styles */
@@ -250,7 +250,8 @@ async function prepare(bytes){
 
 /* ------------------------------------------------------------ formulas: references */
 // edits each A1 reference outside "string literals"; fn(sheet, r1,c1,abs, r2,c2,abs2) returns the new text
-const REF_RE=/(?<![A-Za-z0-9_.\u0590-\u05FF$])(?:('(?:[^']|'')+'|[A-Za-z_\u0590-\u05FF][A-Za-z0-9_.\u0590-\u05FF]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})(?::(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7}))?(?![A-Za-z0-9_(!])/g;
+/* 6.10.12: שם עמודה בטבלה (Sales[Q1], Sales[@Q1], Table1[[#This Row],[Q1]]) אינו הפניה לתא: לא אחרי '[' או '[@', ולא לפני ']' */
+const REF_RE=/(?<![A-Za-z0-9_.\u0590-\u05FF$\[])(?<!\[@)(?:('(?:[^']|'')+'|[A-Za-z_\u0590-\u05FF][A-Za-z0-9_.\u0590-\u05FF]*)!)?(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7})(?::(\$?)([A-Za-z]{1,3})(\$?)(\d{1,7}))?(?![A-Za-z0-9_(!\]])/g;
 /* 6.10.11: עמודות שלמות (C:C, $C:$D, Sheet1!C:D) ושורות שלמות (5:5, $1:$3) — אותה הגבלה מלפנים ואותה קידומת גיליון כמו REF_RE.
    מחרוזות לא נבדקות (mapRefs מדלג עליהן), ו-"12:30" מחוץ למחרוזת הוא בנוסחה של Excel טווח שורות */
 const LINE_RE=/(?<![A-Za-z0-9_.֐-׿$\[:])(?:('(?:[^']|'')+'|[A-Za-z_֐-׿][A-Za-z0-9_.֐-׿]*)!)?(?:(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})|(\$?)(\d{1,7}):(\$?)(\d{1,7}))(?![A-Za-z0-9_.(!\]:])/g;
@@ -283,7 +284,9 @@ function renameRefs(f,from,to){
 }
 function moveFormula(f,dr,dc){
   return mapRefs(f,(a,b)=>{const mv=x=>({...x,r:x.ar?x.r:x.r+dr,c:x.ac?x.c:x.c+dc});const A=mv(a),B=b&&mv(b);
-    if(A.r<0||A.c<0||(B&&(B.r<0||B.c<0)))return null;return[A,B];});
+    if(A.r<0||A.c<0||(B&&(B.r<0||B.c<0)))return null;
+    if(A.r>1048575||A.c>16383||(B&&(B.r>1048575||B.c>16383)))return null;/* 6.10.12: גם מעבר לסוף הגיליון הוא ‎#REF!‎ */
+    return[A,B];});
 }
 // rows/columns inserted (n>0) or deleted (n<0) at index `at` of sheet `name`
 function shiftFormula(f,name,own,axis,at,n){
@@ -291,7 +294,8 @@ function shiftFormula(f,name,own,axis,at,n){
     if(a.sheet?a.sheet!==name:!own)return undefined;
     if(a.line&&a.line!==axis)return undefined;/* 6.10.11: עמודה שלמה לא משתנה בהוספת שורות, ושורה שלמה לא בהוספת עמודות */
     const k=axis==='r'?'r':'c';const A={...a},B=b?{...b}:null;
-    if(n>0){if(A[k]>=at)A[k]+=n;if(B&&B[k]>=at)B[k]+=n;return[A,B];}
+    /* 6.10.12: בהוספה, סוף טווח נעצר בשורה/עמודה האחרונה, ותא או תחילת טווח שיוצאים מהגיליון הם ‎#REF!‎ (לפני כן: D1:D1048577 ו-XFE, ו-Excel דיווח על קובץ פגום) */
+    if(n>0){const mx=k==='r'?1048575:16383;if(A[k]>=at)A[k]+=n;if(B&&B[k]>=at)B[k]+=n;if(A[k]>mx)return null;if(B&&B[k]>mx)B[k]=mx;return[A,B];}
     const d=-n,end=at+d;
     if(!B){if(A[k]>=end)A[k]-=d;else if(A[k]>=at)return null;return[A,null];}
     let s=A[k],e=B[k];s=s>=end?s-d:(s>=at?at:s);e=e>=end?e-d:(e>=at?at-1:e);if(e<s)return null;A[k]=s;B[k]=e;return[A,B];
@@ -299,7 +303,7 @@ function shiftFormula(f,name,own,axis,at,n){
 }
 function shiftRangeStr(sq,axis,at,n){
   return String(sq).split(/\s+/).map(x=>{const g=parseRange(x);if(!g)return x;const k1=axis==='r'?'r1':'c1',k2=axis==='r'?'r2':'c2';
-    if(n>0){if(g[k1]>=at)g[k1]+=n;if(g[k2]>=at)g[k2]+=n;}
+    if(n>0){const mx=axis==='r'?1048575:16383;if(g[k1]>=at)g[k1]+=n;if(g[k2]>=at)g[k2]+=n;if(g[k1]>mx)return'';if(g[k2]>mx)g[k2]=mx;}/* 6.10.12: לא מעבר לסוף הגיליון */
     else{const d=-n,end=at+d;g[k1]=g[k1]>=end?g[k1]-d:(g[k1]>=at?at:g[k1]);g[k2]=g[k2]>=end?g[k2]-d:(g[k2]>=at?at-1:g[k2]);if(g[k2]<g[k1])return'';}
     return rangeStr(g);}).filter(Boolean).join(' ');
 }
@@ -389,13 +393,15 @@ const dateFromSerial=s=>new Date(Math.round((s-D0())*864e5));
 /* 6.10.11: השניות של שעה (בלי התאריך), מעוגלות לשנייה כמו ב-Excel. לפני כן MINUTE חושב מכל המספר (תאריך*1440), ובתאריך+שעה כ-13% מהדקות יצאו פחות אחת */
 const daySec=x=>{if(x<0)throw ERR('#NUM!');const s=Math.round((x-Math.floor(x))*86400);return s>=86400?0:s;};
 function makeCalc(X){
-  const memo=new Map(),busy=new Set();
+  /* 6.10.12: rcache שומר ערכי טווח (SUMIF(A:A…), VLOOKUP על עמודות שלמות) עד ה-reset הבא, כדי שהשמירה בגיליון גדול לא תבנה את אותו טווח לכל נוסחה מחדש.
+     טווח שבחישובו נתקלנו בהפניה מעגלית (cyc גדל: תא "עסוק" החזיר 0 זמני) לא נשמר, כדי שנוסחות אחרות לא יקבלו ערך ביניים */
+  const memo=new Map(),busy=new Set(),rcache=new Map();let cyc=0;
   const sheetIdx=name=>{if(!name)return null;const i=X.st.sheets.findIndex(s=>s.name.toLowerCase()===name.toLowerCase());return i;};
   function cellVal(si,r,c){
     const sh=X.st.sheets[si];if(!sh)return ERR('#REF!');const cell=sh.cells.get(key(r,c));if(!cell)return null;
     if(!cell.f||cell.array)return cell.t==='e'?ERR(cell.v):cell.v;
     const k=si+':'+key(r,c);if(memo.has(k))return memo.get(k);
-    if(busy.has(k))return 0;busy.add(k);
+    if(busy.has(k)){cyc++;return 0;}busy.add(k);
     let v;try{v=evalCell(si,cell);}finally{busy.delete(k);}
     memo.set(k,v);return v;
   }
@@ -406,10 +412,12 @@ function makeCalc(X){
   }
   function rangeVals(si,t){
     const s=t.sheet?sheetIdx(t.sheet):si;if(s===null||s<0)throw ERR('#REF!');const sh=X.st.sheets[s];
+    const ck=s+':'+t.r1+':'+t.c1+':'+t.r2+':'+t.c2;if(rcache.has(ck))return rcache.get(ck);const cy0=cyc;
     let r2=Math.min(t.r2<0?sh.maxR:t.r2,t.r1+100000),c2=t.c2;const rows=[];
     /* 6.10.11: טווח ענק (שורה שלמה 1:1, A1:XFD100000, OFFSET גדול) נחתך לתאים שבשימוש, כדי שהלשונית לא תיתקע במיליארדי תאים ריקים */
     if((r2-t.r1+1)*(c2-t.c1+1)>1e6){c2=Math.min(c2,Math.max(t.c1,sh.maxC));if((r2-t.r1+1)*(c2-t.c1+1)>1e6)r2=Math.min(r2,Math.max(t.r1,sh.maxR));}
     for(let r=t.r1;r<=r2;r++){const row=[];for(let c=t.c1;c<=c2;c++)row.push(cellVal(s,r,c));rows.push(row);}
+    if(cyc===cy0){const n=rows.length*(c2-t.c1+1);if(rcache.size>2000||(rcache.n=(rcache.n||0)+n)>4e6){rcache.clear();rcache.n=n;}rcache.set(ck,rows);}/* תקרה של תאים בזיכרון */
     return rows;
   }
   function ev(n,si){
@@ -498,13 +506,14 @@ function makeCalc(X){
         const q=A(0),tbl=R(1),idx=toNum(A(2))-1,approx=args[3]?toBool(A(3)):true;
         const lines=name==='VLOOKUP'?tbl:tbl[0].map((_,c)=>tbl.map(r=>r[c]));
         let hit=-1;
-        if(!approx){hit=lines.findIndex(l=>cmpv(l[0],q)===0);}
+        /* 6.10.12: בחיפוש מדויק תא ריק בטבלה לא נמצא, וערך חיפוש ריק נותן ‎#N/A‎, כמו ב-Excel */
+        if(!approx){if(q===null)throw ERR('#N/A');hit=lines.findIndex(l=>l[0]!==null&&l[0]!==undefined&&cmpv(l[0],q)===0);}
         else for(let i=0;i<lines.length;i++){const v=lines[i][0];if(v===null)continue;if(cmpv(v,q)<=0)hit=i;else break;}
         if(hit<0)throw ERR('#N/A');const v=lines[hit][idx];if(v===undefined)throw ERR('#REF!');return v;}
       case'INDEX':{const t=R(0);const r=toNum(A(1)),c=args[2]?toNum(A(2)):1;const row=t.length===1&&!args[2]?t[0]:null;
         if(row)return row[r-1]??ERR('#REF!');const v=(t[r-1]||[])[c-1];if(v===undefined)throw ERR('#REF!');return v;}
       case'MATCH':{const q=A(0),arr=R(1).flat(),type=args[2]?toNum(A(2)):1;
-        if(type===0){const i=arr.findIndex(v=>cmpv(v,q)===0);if(i<0)throw ERR('#N/A');return i+1;}
+        if(type===0){if(q===null)throw ERR('#N/A');const i=arr.findIndex(v=>v!==null&&cmpv(v,q)===0);/* 6.10.12: כמו VLOOKUP מדויק */if(i<0)throw ERR('#N/A');return i+1;}
         let hit=-1;for(let i=0;i<arr.length;i++){if(arr[i]===null)continue;const c=cmpv(arr[i],q);if(type>0?c<=0:c>=0)hit=i;else break;}if(hit<0)throw ERR('#N/A');return hit+1;}
       case'SUMPRODUCT':{const as=args.map(a=>arr(a,si));const R0=as[0].length,C0=(as[0][0]||[]).length;
         if(as.some(m=>m.length!==R0||(m[0]||[]).length!==C0))throw ERR('#VALUE!');let t=0;
@@ -611,7 +620,7 @@ function makeCalc(X){
     if(!ast)return ERR('#NAME?');
     try{const v=ev(ast,si);return v&&v.rng?v.rng:v;}catch(e){if(isErr(e))return e;return ERR('#VALUE!');}
   }
-  return{value:cellVal,reset:()=>{memo.clear();X.calcN=(X.calcN||0)+1;},evalF};
+  return{value:cellVal,reset:()=>{memo.clear();rcache.clear();rcache.n=0;X.calcN=(X.calcN||0)+1;},evalF};
 }
 
 /* ------------------------------------------------------------ number formats */
@@ -1128,6 +1137,7 @@ function rawText(cell){
   return String(cell.v);
 }
 function putValue(sh,r,c,s){
+  if(r<0||c<0||r>1048575||c>16383)return;/* 6.10.12: הדבקה ליד סוף הגיליון לא יוצרת תאים מחוץ לגיליון (Excel מדווח על קובץ פגום, והמפתח r*16384+c מתנגש בשורה הבאה) */
   let cell=cellAt(sh,r,c);const fmt=cell?descOf(X.st.st,cell.s).fmt:'General';const p=parseInput(s,fmt);
   if(p.empty){if(!cell)return;cell.v=null;cell.f=null;cell.t='n';cell.mod=true;delete cell.ast;if(!cell.s)sh.cells.delete(key(r,c));return;}
   if(!cell){cell={r,c,s:(sh.cols.get(c)||{}).style?+(sh.cols.get(c)).style:0,t:'n',v:null,f:null};sh.cells.set(key(r,c),cell);}
@@ -1197,7 +1207,11 @@ function structural(axis,at,n){
     const R=sh.root;
     for(const tag of ['conditionalFormatting','dataValidation']){for(const e of [...R.getElementsByTagNameNS(S,tag)]){const v=shiftRangeStr(e.getAttribute('sqref')||'',axis,at,n);if(v)e.setAttribute('sqref',v);else e.parentNode.removeChild(e);}}
     for(const tg of ['formula','formula1','formula2'])for(const e of R.getElementsByTagNameNS(S,tg))e.textContent=shiftFormula(e.textContent,name,true,axis,at,n);/* 6.10.11: גם הנוסחאות של אימות נתונים (formula1/2) */
-    for(const tag of ['hyperlink','autoFilter']){for(const e of [...R.getElementsByTagNameNS(S,tag)]){const v=shiftRangeStr(e.getAttribute('ref')||'',axis,at,n);if(v)e.setAttribute('ref',v);else e.parentNode.removeChild(e);}}
+    for(const tag of ['hyperlink','autoFilter']){for(const e of [...R.getElementsByTagNameNS(S,tag)]){const g0=parseRange(e.getAttribute('ref')||''),v=shiftRangeStr(e.getAttribute('ref')||'',axis,at,n);if(!v){e.parentNode.removeChild(e);continue;}e.setAttribute('ref',v);
+      /* 6.10.12: בסינון של הגיליון גם colId (יחסי לתחילת הטווח) זז, ועמודה שנמחקה מוציאה את התנאי שלה — כמו בטבלאות */
+      if(tag==='autoFilter'&&axis==='c'&&g0){const g=parseRange(v);for(const fc of [...e.childNodes].filter(x=>x.nodeType===1&&x.localName==='filterColumn')){const ab=g0.c1+(+fc.getAttribute('colId')||0);if(n<0&&ab>=at&&ab<at-n){e.removeChild(fc);continue;}fc.setAttribute('colId',(ab>=at?ab+n:ab)-g.c1);}}}}
+    /* 6.10.12: מיון שמור בגיליון (sortState ו-sortCondition, גם בתוך autoFilter) זז עם התאים */
+    for(const e of [...R.getElementsByTagNameNS(S,'sortCondition'),...R.getElementsByTagNameNS(S,'sortState')]){const v=shiftRangeStr(e.getAttribute('ref')||'',axis,at,n);if(v)e.setAttribute('ref',v);else if(e.parentNode)e.parentNode.removeChild(e);}
     for(const dn of X.st.wbDoc.getElementsByTagNameNS(S,'definedName')){const nf=shiftFormula(dn.textContent,name,false,axis,at,n);if(nf!==dn.textContent){dn.textContent=nf;X.wbDirty=true;}}
     // 6.10.7: טבלאות של הגיליון (xl/tables): הטווח, הסינון, המיון ועמודות הטבלה זזים יחד עם התאים
     const files=X.st.files,tp=kid(R,'tableParts'),heads=[];
@@ -1409,10 +1423,10 @@ function doPaste(text){
     const dr=r0-cl.sel.r1,dc=c0-cl.sel.c1;const src=X.st.sheets[cl.si];
     change(()=>{
       if(cl.cut)for(const c of cl.cells){const k=key(c.r,c.c);if(src.cells.get(k)){src.cells.delete(k);}src.dirty=true;}
-      for(let r=cl.sel.r1;r<=cl.sel.r2;r++)for(let c=cl.sel.c1;c<=cl.sel.c2;c++)sh.cells.delete(key(r+dr,c+dc));
-      for(const c0_ of cl.cells){const n=cloneCell(c0_);n.r+=dr;n.c+=dc;n.mod=true;delete n.el;delete n.sidx;
+      for(let r=cl.sel.r1;r<=cl.sel.r2;r++)for(let c=cl.sel.c1;c<=cl.sel.c2;c++)if(r+dr<=1048575&&c+dc<=16383)sh.cells.delete(key(r+dr,c+dc));
+      for(const c0_ of cl.cells){const n=cloneCell(c0_);n.r+=dr;n.c+=dc;if(n.r>1048575||n.c>16383)continue;/* 6.10.12: לא מחוץ לגיליון */n.mod=true;delete n.el;delete n.sidx;
         if(n.f&&!cl.cut)n.f=moveFormula(n.f,dr,dc);moveArr(n,dr,dc);if(n.array)X.formulaTouched=true;/* 6.10.11: נוסחת מערך לא מחושבת כאן: Excel יחשב אותה בפתיחה */sh.cells.set(key(n.r,n.c),n);sh.maxR=Math.max(sh.maxR,n.r);sh.maxC=Math.max(sh.maxC,n.c);}
-      for(const m of cl.merges){const nm={r1:m.r1+dr,r2:m.r2+dr,c1:m.c1+dc,c2:m.c2+dc};sh.merges=sh.merges.filter(x=>!(x.r2>=nm.r1&&x.r1<=nm.r2&&x.c2>=nm.c1&&x.c1<=nm.c2));sh.merges.push(nm);}
+      for(const m of cl.merges){const nm={r1:m.r1+dr,r2:m.r2+dr,c1:m.c1+dc,c2:m.c2+dc};if(nm.r2>1048575||nm.c2>16383)continue;sh.merges=sh.merges.filter(x=>!(x.r2>=nm.r1&&x.r1<=nm.r2&&x.c2>=nm.c1&&x.c1<=nm.c2));sh.merges.push(nm);}
       if(cl.cut&&src!==sh)src.merges=src.merges.filter(m=>!cl.merges.some(x=>x.r1===m.r1&&x.c1===m.c1));
     },cl.si!==X.si);
     if(cl.cut)X.clip=null;
@@ -1852,7 +1866,7 @@ function doFill(s0,t){
         const k=fwd?i%n:(n-1-(i%n));
         const r=down?(fwd?s0.r2+1+i:s0.r1-1-i):L,c=down?L:(fwd?s0.c2+1+i:s0.c1-1-i);
         const from=src[k];const key2=key(r,c);
-        if(!from){const ex=sh.cells.get(key2);if(ex){ex.v=null;ex.f=null;ex.mod=true;}continue;}
+        if(!from){const ex=sh.cells.get(key2);if(ex){ex.v=null;ex.f=null;ex.t='n';ex.mod=true;delete ex.ast;delete ex.array;delete ex.sidx;}continue;}/* 6.10.12: כמו ניקוי תא: גם הסוג (שגיאה/טקסט) והמערך הישנים יוצאים */
         const cell={r,c,s:from.s,t:from.t,v:from.v,f:null,mod:true};
         const sv=fwd?ser(i,k):null;
         if(from.f)cell.f=moveFormula(from.f,r-from.r,c-from.c);
@@ -2201,7 +2215,10 @@ function dvDialog(){
   inn.onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a;if(a==='x')return close();if(a==='clr'){close();write(null);hint('האימות הוסר');return;}
     const ty=t.value;if(ty==='none'){close();write(null);return;}
     let f1='',f2='';const op=q('xeVop').value;
-    if(ty==='list'){const v=q('xeVsrc').value.trim();if(!v)return q('xeVsrc').focus();f1=v[0]==='='?esc(v.slice(1)):esc('"'+v.split(/[,،;]/).map(x=>x.trim()).filter(Boolean).join(',').replace(/"/g,'""')+'"');}
+    if(ty==='list'){const v=q('xeVsrc').value.trim();if(!v)return q('xeVsrc').focus();
+      /* 6.10.12: ב-Excel רשימה כתובה מוגבלת ל-255 תווים; ארוכה ממנה נפתחת כקובץ פגום */
+      if(v[0]!=='='&&v.split(/[,،;]/).map(x=>x.trim()).filter(Boolean).join(',').length>255){hint('הרשימה ארוכה מ-255 תווים. כתבו את הערכים בתאים ובחרו טווח, למשל =$A$1:$A$50');return q('xeVsrc').focus();}
+      f1=v[0]==='='?esc(v.slice(1)):esc('"'+v.split(/[,،;]/).map(x=>x.trim()).filter(Boolean).join(',').replace(/"/g,'""')+'"');}
     else{f1=fval(q('xeVmin').value);if(f1===null||f1==='')return q('xeVmin').focus();f1=esc(f1);if(['between','notBetween'].includes(op)){f2=fval(q('xeVmax').value);if(f2===null||f2==='')return q('xeVmax').focus();f2=esc(f2);}}
     const inp=q('xeVin').value.trim(),err=q('xeVerr').value.trim();
     const at={type:ty,operator:ty!=='list'&&op!=='between'?op:null,allowBlank:q('xeVblank').checked?1:null,showDropDown:ty==='list'&&!q('xeVdrop').checked?1:null,errorStyle:q('xeVst').value==='stop'?null:q('xeVst').value,
@@ -2339,7 +2356,7 @@ function sizeDialog(axis){
   dialog(`<h3>${axis==='r'?'גובה שורה':'רוחב עמודה'}</h3><label class="fl">${axis==='r'?'בנקודות':'בתווים'}<input id="xeSz" type="number" min="0" step="${axis==='r'?1:0.5}" dir="ltr" value="${+(+curV).toFixed(2)}" style="height:34px;border:1px solid #CBD3DF;border-radius:8px;padding:0 10px;font:inherit;width:100%;box-sizing:border-box"></label>
     <div class="acts"><button type="button" data-a="x">ביטול</button><button type="button" class="pri" data-a="ok">אישור</button></div>`,()=>{});
   const inn=q('xeDlg').firstElementChild;setTimeout(()=>{q('xeSz').focus();q('xeSz').select();},40);
-  const go=()=>{const v=Math.max(0,+q('xeSz').value||0);q('xeDlg').hidden=true;X.dlgOpen=false;inn.innerHTML='';q('xeWrap').focus();
+  const go=()=>{const v=Math.min(axis==='r'?409:255,Math.max(0,+q('xeSz').value||0));/* 6.10.12: המקסימום של Excel (409 נקודות, 255 תווים) */q('xeDlg').hidden=true;X.dlgOpen=false;inn.innerHTML='';q('xeWrap').focus();
     change(()=>{for(let i=a;i<=(axis==='r'?s.r2:s.c2);i++){if(axis==='r'){let info=sh.rows.get(i);if(!info){info={attrs:{},ht:null,hidden:false};sh.rows.set(i,info);}info.ht=v||null;if(v){info.attrs.ht=String(v);info.attrs.customHeight='1';}else{delete info.attrs.ht;delete info.attrs.customHeight;}}
       else{const ci=sh.cols.get(i)||{style:null};sh.cols.set(i,{...ci,w:v,custom:'1',hidden:v===0});}}if(sh.g){sh.g.rows=0;sh.g.cols=0;}});};
   inn.onclick=e=>{const b=e.target.closest('[data-a]');if(!b)return;if(b.dataset.a==='ok')go();else{q('xeDlg').hidden=true;X.dlgOpen=false;inn.innerHTML='';q('xeWrap').focus();}};
@@ -2370,7 +2387,7 @@ function fillDir(down){
   const sh=cur(),s=X.sel;if(down?s.r2===s.r1:s.c2===s.c1)return;
   change(()=>{for(let a=down?s.c1:s.r1;a<=(down?s.c2:s.r2);a++){const src=down?cellAt(sh,s.r1,a):cellAt(sh,a,s.c1);
     for(let b=down?s.r1+1:s.c1+1;b<=(down?s.r2:s.c2);b++){const r=down?b:a,c=down?a:b;
-      if(!src){const x=cellAt(sh,r,c);if(x){x.v=null;x.f=null;x.mod=true;}continue;}
+      if(!src){const x=cellAt(sh,r,c);if(x){x.v=null;x.f=null;x.t='n';x.mod=true;delete x.ast;delete x.array;delete x.sidx;}continue;}/* 6.10.12: כמו ניקוי תא */
       const n={r,c,s:src.s,t:src.t,v:src.v,f:src.f?moveFormula(src.f,r-src.r,c-src.c):null,mod:true};sh.cells.set(key(r,c),n);sh.maxR=Math.max(sh.maxR,r);sh.maxC=Math.max(sh.maxC,c);}}});
 }
 // F4 while typing a formula: A1 → $A$1 → A$1 → $A1 → A1
@@ -2610,7 +2627,7 @@ function paintPics(){
     if(c.del||!c.from||!c.to)return;
     const x=cellX(c.from.c,c.from.co),y=cellY(c.from.r,c.from.ro),x2=cellX(c.to.c,c.to.co),y2=cellY(c.to.r,c.to.ro);
     const w=Math.max(40,Math.abs(x2-x)/z),hh=Math.max(30,Math.abs(y2-y)/z);const L=Math.min(x,x2);
-    let pic='';try{pic=XL_CHARTS.svg(c.model,w,hh,chartCells,{pxW:w*z,pxH:hh*z,acc:chAcc()});}catch(e){console.warn('chart',e);}
+    let pic='';try{pic=XL_CHARTS.svg(c.model,w,hh,chartCells,{pxW:w*z,pxH:hh*z,acc:chAcc(),d1904:!!X.st.d1904});}catch(e){console.warn('chart',e);}
     const on=X.chartSel===i;
     h+=`<div class="xe-chart${on?' on':''}" data-ch="${i}" title="${on?'גוררים כדי להזיז · לחיצה כפולה לעריכה':'לחיצה לבחירת התרשים'}" style="left:${L-clipL}px;top:${y-clipT}px;width:${w*z}px;height:${hh*z}px">${pic}${on?`<div class="xe-ch-bar"><button type="button" data-chact="edit">עריכת התרשים</button><button type="button" data-chact="del">מחיקה</button></div><i class="xe-ch-rs" title="שינוי גודל" style="${sh.rtl?"left:-6px;cursor:nesw-resize":"right:-6px;cursor:nwse-resize"}"></i>`:''}</div>`;
   });
@@ -2807,7 +2824,7 @@ function chartDialog(idx){
   };
   let lastM=null;
   const preview=()=>{inn.querySelectorAll('.xch-ty').forEach(b=>b.setAttribute('aria-checked',b.dataset.ty===type?'true':'false'));
-    try{lastM=model();$('xchPrev').innerHTML=XL_CHARTS.svg(lastM,400,250,chartCells,{acc:chAcc()});}catch(e){console.warn(e);$('xchPrev').textContent='';}};
+    try{lastM=model();$('xchPrev').innerHTML=XL_CHARTS.svg(lastM,400,250,chartCells,{acc:chAcc(),d1904:!!X.st.d1904});}catch(e){console.warn(e);$('xchPrev').textContent='';}};
   inn.querySelector('.xch-types').addEventListener('click',e=>{const b=e.target.closest('[data-ty]');if(!b)return;const was=type==='pie'||type==='doughnut';type=b.dataset.ty;const pie=type==='pie'||type==='doughnut';
     if(pie&&!was&&!$('xchLeg').value)st.legend='b';if(pie!==was){const f=st.keep.indexOf(true);if(pie)st.keep=st.keep.map((_,j)=>j===Math.max(0,f));}build();});
   $('xchSer').addEventListener('change',e=>{const i=e.target.closest('[data-si]');if(!i)return;const k=+i.dataset.si;if(i.type==='radio')st.keep=st.keep.map((_,j)=>j===k);else st.keep[k]=i.checked;preview();});
@@ -2877,16 +2894,16 @@ function flushCharts(){
       }
       if(c.isNew){
         let n=1;while(files.has(`xl/charts/chart${n}.xml`))n++;const part=`xl/charts/chart${n}.xml`;
-        put(files,part,XC.chartXml(c.model,chartCells,{acc:chAcc()}));ctOverride(files,part,XC.CT_CHART);
+        put(files,part,XC.chartXml(c.model,chartCells,{acc:chAcc(),d1904:!!X.st.d1904}));ctOverride(files,part,XC.CT_CHART);
         const rid=addRel(files,sh.drawPath,XC.RT_CHART,`../charts/chart${n}.xml`);
         const el=anchorEl(c,rid,++maxId);root.appendChild(el);Object.assign(c,{el,part,rid,isNew:false,changed:false,moved:false});
         continue;
       }
       if(c.changed&&c.patch){const s0=txt(files,c.part),nx=s0&&XC.patchXml(s0,c.patch);if(nx)put(files,c.part,nx);c.patch=null;c.changed=false;}// 6.10.9: רק התיקון
-      if(c.changed&&c.graft){const s0=txt(files,c.part);let nx=null;try{nx=s0&&XC.graftXml(s0,c.model,chartCells,{acc:chAcc()},c.graft);}catch(e){console.warn('graft',e);}
+      if(c.changed&&c.graft){const s0=txt(files,c.part);let nx=null;try{nx=s0&&XC.graftXml(s0,c.model,chartCells,{acc:chAcc(),d1904:!!X.st.d1904},c.graft);}catch(e){console.warn('graft',e);}
         c.graft=null;if(nx){put(files,c.part,nx);c.changed=false;}}// 6.10.10: בלי לכתוב את כל התרשים מחדש; אם לא הצליח - כתיבה מחדש כמו קודם
       if(c.changed){
-        put(files,c.part,XC.chartXml(c.model,chartCells,{acc:chAcc()}));
+        put(files,c.part,XC.chartXml(c.model,chartCells,{acc:chAcc(),d1904:!!X.st.d1904}));
         // the new chart text has no pictures or shapes of its own: only Excel's style and colour files stay linked
         for(const r of rels(files,c.part))if(!/chartStyle|chartColorStyle/.test(r.type))dropRel(c.part,r.id);
         c.changed=false;
@@ -2966,7 +2983,10 @@ async function forceClose(){
 /* ---------- the assistant: describes the workbook and makes the changes it is asked for ---------- */
 const aiHex=c=>{if(c===null||c===false||c==='none')return null;c=String(c||'').trim().replace(/^#/,'');if(/^[0-9a-f]{3}$/i.test(c))c=c.replace(/./g,x=>x+x);return /^[0-9a-f]{6}$/i.test(c)?c.toUpperCase():undefined;};
 const aiCol=s=>{s=String(s).toUpperCase().replace(/[^A-Z]/g,'');let n=0;for(const ch of s)n=n*26+ch.charCodeAt(0)-64;return n-1;};
-function aiRange(s){
+/* 6.10.12: הטווח שהעוזר מבקש נחתך לגבולות הגיליון (שורה 1048576, עמודה XFD); מחוצה להם נוצרו תאים שהופכים את הקובץ לפגום */
+function aiRange(s){const g=aiRange0(s);if(!g)return null;if(g.r2<0||g.c2<0||g.r1>1048575||g.c1>16383)return null;
+  return{...g,r1:Math.max(0,g.r1),c1:Math.max(0,g.c1),r2:Math.min(1048575,g.r2),c2:Math.min(16383,g.c2)};}
+function aiRange0(s){
   if(s&&typeof s==='object'&&'r1' in s)return s;
   s=String(s||'').trim().toUpperCase().replace(/\$/g,'');
   if(!s||s==='SELECTION')return{...X.sel};
@@ -3088,7 +3108,7 @@ function aiApply(actions){
           if(a.autofit!==false)for(let c=g.c1;c<=g.c2;c++)aiAutoFit(c);});done.push(op);}
       else if(op==='merge'||op==='unmerge'){const g=aiRange(a.range);if(!g){skipped.push(op);continue;}const sh=cur();
         one(()=>{sh.merges=sh.merges.filter(x=>!(x.r2>=g.r1&&x.r1<=g.r2&&x.c2>=g.c1&&x.c1<=g.c2));
-          if(op==='merge'&&(g.r1!==g.r2||g.c1!==g.c2)){for(const c of sh.cells.values())if(c.r>=g.r1&&c.r<=g.r2&&c.c>=g.c1&&c.c<=g.c2&&!(c.r===g.r1&&c.c===g.c1)){c.v=null;c.f=null;c.mod=true;}
+          if(op==='merge'&&(g.r1!==g.r2||g.c1!==g.c2)){for(const c of sh.cells.values())if(c.r>=g.r1&&c.r<=g.r2&&c.c>=g.c1&&c.c<=g.c2&&!(c.r===g.r1&&c.c===g.c1)){c.v=null;c.f=null;c.t='n';delete c.ast;delete c.array;delete c.sidx;c.mod=true;}/* 6.10.12: כמו ניקוי תא */
             sh.merges.push({...g});let tl=cellAt(sh,g.r1,g.c1);if(!tl){tl={r:g.r1,c:g.c1,s:0,t:'n',v:null,f:null};sh.cells.set(key(g.r1,g.c1),tl);}
             if(a.center!==false){tl.s=newXf(X.st.st,tl.s,{al:{h:'center',v:'center'}});X.styleDirty=true;X.st.st.css=null;}tl.mod=true;}});done.push(op);}
       else if(op==='insertrows'||op==='deleterows'||op==='insertcols'||op==='deletecols'){
@@ -3097,8 +3117,8 @@ function aiApply(actions){
         const ac=a.at!=null?a.at:a.col,at=col?Math.max(0,/^\s*\d+\s*$/.test(String(ac))?+ac-1:aiCol(ac||'A')):Math.max(0,(+a.at||+a.row||1)-1);
         structural(col?'c':'r',at,/^delete/.test(op)?-n:n);done.push(op);}
       else if(op==='colwidth'||op==='width'||op==='autofit'){const g=aiRange(a.cols||a.range||a.col||'used');if(!g){skipped.push(op);continue;}const sh=cur();
-        one(()=>{for(let c=g.c1;c<=g.c2;c++){if(op==='autofit'||a.width==='auto'||!(+a.width>0))aiAutoFit(c);else{const ci=sh.cols.get(c)||{style:null};sh.cols.set(c,{...ci,w:+a.width,custom:'1',hidden:false});}}if(sh.g){sh.g.rows=0;sh.g.cols=0;}});done.push(op);}
-      else if(op==='rowheight'||op==='height'){const g=aiRange(a.rows||a.range||'1');const v=+a.height;if(!g||!(v>0)){skipped.push(op);continue;}const sh=cur();
+        one(()=>{for(let c=g.c1;c<=g.c2;c++){if(op==='autofit'||a.width==='auto'||!(+a.width>0))aiAutoFit(c);else{const ci=sh.cols.get(c)||{style:null};sh.cols.set(c,{...ci,w:Math.min(255,+a.width),custom:'1',hidden:false});/* 6.10.12: המקסימום של Excel */}}if(sh.g){sh.g.rows=0;sh.g.cols=0;}});done.push(op);}
+      else if(op==='rowheight'||op==='height'){const g=aiRange(a.rows||a.range||'1');const v=Math.min(409,+a.height);/* 6.10.12: המקסימום של Excel */if(!g||!(v>0)){skipped.push(op);continue;}const sh=cur();
         one(()=>{for(let i=g.r1;i<=g.r2;i++){let info=sh.rows.get(i);if(!info){info={attrs:{},ht:null,hidden:false};sh.rows.set(i,info);}info.ht=v;info.attrs.ht=String(v);info.attrs.customHeight='1';}if(sh.g){sh.g.rows=0;sh.g.cols=0;}});done.push(op);}
       else if(op==='reversecols'||op==='reversecolumns'||op==='mirrorcols'||op==='flipcols'){
         reverseCols(a.range||a.cols||'used')?done.push(op):skipped.push(op);}

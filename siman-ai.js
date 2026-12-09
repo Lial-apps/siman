@@ -357,13 +357,13 @@ async function readPass(env, pass) {
 const limitOf = (env, name) => { const v = env['LIMIT_' + name.toUpperCase()]; return v != null && v !== '' && Number.isFinite(+v) ? +v : LIMITS[name]; };
 let usageReady = null;
 // adds w to each counter of today and returns the new totals; null = no database (no limits)
-async function addUsage(env, keys, w) {
+// 6.10.12: היום נקבע פעם אחת ב-countUsage, כדי שהחזר אחרי חצות ייכנס ליום שבו נספר ולא ייצור שורה שלילית ביום החדש
+async function addUsage(env, keys, w, day = new Date().toISOString().slice(0, 10)) {
   if (!env.DB) return null;
   if (!usageReady) usageReady = env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_usage (day TEXT NOT NULL, k TEXT NOT NULL, n INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (day, k))').run()
     .then(() => env.DB.prepare('DELETE FROM ai_usage WHERE day < ?').bind(new Date(Date.now() - 3 * 864e5).toISOString().slice(0, 10)).run())
     .catch(e => { usageReady = null; throw e; });
   await usageReady;
-  const day = new Date().toISOString().slice(0, 10);
   const st = env.DB.prepare('INSERT INTO ai_usage (day, k, n) VALUES (?, ?, ?) ON CONFLICT (day, k) DO UPDATE SET n = n + excluded.n RETURNING n');
   const out = await env.DB.batch(keys.map(k => st.bind(day, k, w)));
   return out.map(r => (r.results && r.results[0] && r.results[0].n) || 0);
@@ -371,15 +371,17 @@ async function addUsage(env, keys, w) {
 // 6.9.10: while the database does not answer, this worker copy keeps its own counts for the day, so a database
 // hiccup still does not stop the app, but it no longer means "no limits at all"
 const memUsage = new Map(); let memDay = '';
-function addMem(keys, w) {
-  const day = new Date().toISOString().slice(0, 10);
-  if (memDay !== day || memUsage.size > 50000) { memUsage.clear(); memDay = day; }
+function addMem(keys, w, day = new Date().toISOString().slice(0, 10)) {
+  // 6.10.12: החזר של יום שכבר נמחק מהזיכרון לא נרשם (לא מאפס את היום החדש)
+  if (memDay !== day) { if (w < 0) return keys.map(() => 0); memUsage.clear(); memDay = day; }
+  else if (memUsage.size > 50000) memUsage.clear();
   return keys.map(k => { const n = (memUsage.get(k) || 0) + w; memUsage.set(k, n); return n; });
 }
 // → { n: today's totals, undo() } or null (no database bound: no limits, as before)
 async function countUsage(env, keys, w) {
-  try { const n = await addUsage(env, keys, w); return n && { n, undo: () => addUsage(env, keys, -w).catch(() => {}) }; }
-  catch (_) { return { n: addMem(keys, w), undo: async () => { addMem(keys, -w); } }; }
+  const day = new Date().toISOString().slice(0, 10);   // 6.10.12: אותו יום לספירה ולהחזר
+  try { const n = await addUsage(env, keys, w, day); return n && { n, undo: () => addUsage(env, keys, -w, day).catch(() => {}) }; }
+  catch (_) { return { n: addMem(keys, w, day), undo: async () => { addMem(keys, -w, day); } }; }
 }
 const rawIp = req => req.headers.get('CF-Connecting-IP') || 'unknown';
 // 6.9.10: an IPv6 address is counted by its /64 (one home or phone gets a whole /64 and could change the rest freely)
@@ -392,7 +394,8 @@ function clientIp(req) {
 }
 const guardFail = (status, code, message) => ({ ok: false, status, body: { error: { message, code, status, ...(code === 'DAY' || code === 'ALL' ? { quota: 'per day' } : {}) } } });
 // → { ok: true, env } (env.GEMINI_KEY may be the person's own key) or { ok: false, status, body }
-async function guard(req, env, weight = 1) {
+// 6.10.12: helperW — כמה יחידות צעד עזר שוקל מתוך מכסת העזר (בדיקה שנייה ששולחת טקסט שוקלת יותר)
+async function guard(req, env, weight = 1, helperW = 1) {
   if (!env.PASS_SECRET) return { ok: true, env };                    // not set up yet: as before
   const dev = await readPass(env, req.headers.get('x-siman-pass'));
   if (!dev) return guardFail(401, 'PASS', PASS_MSG);
@@ -400,8 +403,9 @@ async function guard(req, env, weight = 1) {
   if (USER_KEY_RE.test(own)) return { ok: true, env: { ...env, GEMINI_KEY: own }, own: true };
   if (!weight) {                                                     // a helper step: its own large share, not the daily one
     // 6.10.11: נספר גם לכל כתובת IP (hi:), לא רק לכל מכשיר
-    const c = await countUsage(env, ['h:' + dev, 'hi:' + clientIp(req)], 1), lh = limitOf(env, 'helper'), lhi = limitOf(env, 'helperIp');
-    if (c && ((lh && c.n[0] > lh) || (lhi && c.n[1] > lhi))) { c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
+    const c = await countUsage(env, ['h:' + dev, 'hi:' + clientIp(req)], helperW), lh = limitOf(env, 'helper'), lhi = limitOf(env, 'helperIp');
+    // 6.10.12: await — בלי זה ההחזר יכול להיחתך אחרי שהתשובה נשלחה
+    if (c && ((lh && c.n[0] > lh) || (lhi && c.n[1] > lhi))) { await c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
     return { ok: true, env };
   }
   const keys = ['d:' + dev, 'i:' + clientIp(req), 'all'];
@@ -409,8 +413,8 @@ async function guard(req, env, weight = 1) {
   if (c) {
     const [d, i, all] = c.n, ld = limitOf(env, 'device'), li = limitOf(env, 'ip'), la = limitOf(env, 'all');
     // a request turned away is not counted either
-    if (la && all > la) { c.undo(); return guardFail(429, 'ALL', ALL_MSG); }
-    if ((ld && d > ld) || (li && i > li)) { c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
+    if (la && all > la) { await c.undo(); return guardFail(429, 'ALL', ALL_MSG); }   // 6.10.12: await
+    if ((ld && d > ld) || (li && i > li)) { await c.undo(); return guardFail(429, 'DAY', DAY_MSG); }
   }
   // refund(): the unit is given back when the request failed (Gemini busy, out of quota) — not when it was cut
   // after Gemini had already worked on it (see the callers)
@@ -433,6 +437,10 @@ async function givePass(req, env) {
 }
 // how many units a request costs (a careful reading of a page asks Gemini two or three times)
 const WEIGHT = { scanAccurate: 2, lines: 1, table: 2, tableCheck: 0, linesCheck: 0, corners: 0, orient: 0 };
+// 6.10.12: בדיקה שנייה (טבלה / שורות) רצה על המודל הראשי ושולחת טקסט: שוקלת 5 במכסת העזר (דף בכתב יד ≈ 2 בדיקות = 10 מתוך 2000)
+const HELPER_WEIGHT = { tableCheck: 5, linesCheck: 5 };
+// 6.10.12: שאלה / בדיקה על מסמך ארוך עולה לפי הגודל: יחידה לכל 60,000 תווים (מסמך רגיל = 1)
+const sizeUnits = n => Math.max(1, Math.ceil((n || 0) / 60000));
 // ======================================== end of the guard ========================================
 
 function build(body) {
@@ -523,7 +531,8 @@ function build(body) {
     const img = String(body.image || '');
     if (!img || img.length > MAX_IMAGE || !/^[A-Za-z0-9+/=]+$/.test(img.slice(0, 200))) return { err: 'image missing' };
     const strips = (Array.isArray(body.strips) ? body.strips : []).slice(0, 4).map(String).filter(x => x && x.length <= MAX_IMAGE);
-    const draft = JSON.stringify(body.draft || {}).slice(0, 60000);
+    // 6.10.12: 12000 (היה 60000) — קריאה ראשונה של טבלה אמיתית קטנה מזה; לא ערוץ חינמי לטקסט חופשי
+    const draft = JSON.stringify(body.draft || {}).slice(0, 12000);
     const parts = [{ text: 'The page:' }, { inlineData: { mimeType: 'image/jpeg', data: img } }];
     strips.forEach((x, i) => parts.push({ text: `Strip ${i + 1} of ${strips.length}:` }, { inlineData: { mimeType: 'image/jpeg', data: x } }));
     parts.push({ text: 'First reading:\n' + draft + '\nCheck it against the page and return the corrected data.' });
@@ -558,9 +567,10 @@ function build(body) {
   if (mode === 'linesCheck') {
     // a second look at the whole page: every line picture + the first reading, read again together.
     // The page's subject and the words that repeat on it decide between readings the letters allow.
-    const imgs = (Array.isArray(body.lines) ? body.lines : []).slice(0, 30).map(String)
+    // 6.10.12: 15 שורות (היה 30) — האפליקציה שולחת 15 בכל פעם (siman-plus.js)
+    const imgs = (Array.isArray(body.lines) ? body.lines : []).slice(0, 15).map(String)
       .filter(s => s && s.length <= MAX_IMAGE && /^[A-Za-z0-9+/=]+$/.test(s.slice(0, 200)));
-    const draft = Array.isArray(body.draft) ? body.draft.slice(0, 30) : [];
+    const draft = Array.isArray(body.draft) ? body.draft.slice(0, 15) : [];
     if (!imgs.length || draft.length !== imgs.length) return { err: 'lines or draft missing' };
     const parts = [];
     imgs.forEach((s, i) => { parts.push({ text: `Line ${i + 1}:` }, { inlineData: { mimeType: 'image/jpeg', data: s } }); });
@@ -646,7 +656,9 @@ export default {
     const mode = body.mode === 'scan' && body.quality !== 'fast' ? 'scanAccurate' : body.mode === 'lines' && body.quality === 'fast' ? 'linesFast' : body.mode;
     // 6.4: a pass, and a fair daily share (or the person's own key)
     // a check with page pictures weighs 2: it replaces the separate reading of every page (about 6 a page)
-    const gd = await guard(req, env, mode === 'check' && Array.isArray(body.images) && body.images.length ? 2 : (WEIGHT[mode] ?? 1));
+    // 6.10.12: ask / check — יחידה נוספת לכל 60,000 תווים מעבר לראשונים (המסמך + השאלה); צעדי עזר כבדים לפי HELPER_WEIGHT
+    const big = mode === 'ask' || mode === 'check' ? sizeUnits(Math.min(String(body.text || '').length, MAX_TEXT) + String(body.question || '').length) - 1 : 0;
+    const gd = await guard(req, env, (mode === 'check' && Array.isArray(body.images) && body.images.length ? 2 : (WEIGHT[mode] ?? 1)) + big, HELPER_WEIGHT[mode] || 1);
     if (!gd.ok) return json(gd.body, gd.status, origin);
     env = gd.env;
 

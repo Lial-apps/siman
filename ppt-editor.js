@@ -623,7 +623,7 @@ function drawTable(X, ctx, frame, tbl, div, b, o) {
   const grid = kids(kid(tbl, 'tblGrid'), 'gridCol').map(g => num(at(g, 'w')) / PT);
   const cg = document.createElement('colgroup'); for (const w of grid) { const c = document.createElement('col'); c.style.width = w + 'pt'; cg.append(c); } t.append(cg);
   const tp = kid(tbl, 'tblPr'); const firstRow = at(tp, 'firstRow') === '1', band = at(tp, 'bandRow') === '1';
-  const acc = colorOf(aColor('accent1'), ctx);
+  if (at(tp, 'rtl') === '1') t.dir = 'rtl';   // 6.10.12: טבלה מימין לשמאל: העמודה הראשונה מימין, כמו ב-PowerPoint  const acc = colorOf(aColor('accent1'), ctx);
   kids(tbl, 'tr').forEach((tr, ri) => {
     const row = document.createElement('tr'); row.style.height = num(at(tr, 'h')) / PT + 'pt';
     kids(tr, 'tc').forEach((tc, ci) => {
@@ -736,7 +736,8 @@ function writeTx(X, tx, txBody) {
     walk(div);
     while (segs.length && segs[segs.length - 1].br) segs.pop();
     const merged = [];
-    for (const s of segs) { const l = merged[merged.length - 1]; if (l && !l.br && !s.br && !l.fld && s.fld === undefined && sigOf(l.f) === sigOf(s.f) && l.f.src === s.f.src) l.t += s.t; else if (s.br || s.t || s.fld !== undefined) merged.push({ ...s }); }
+    // 6.10.12: שדה בלי סוג (data-fld="") הוא עדיין שדה: טקסט שאחריו לא מתמזג לתוכו
+    for (const s of segs) { const l = merged[merged.length - 1]; if (l && !l.br && !s.br && l.fld === undefined && s.fld === undefined && sigOf(l.f) === sigOf(s.f) && l.f.src === s.f.src) l.t += s.t; else if (s.br || s.t || s.fld !== undefined) merged.push({ ...s }); }
     let lastRPr = null;
     for (const s of merged) {
       const rPr = buildRPr(doc, s.f, s.f.src || firstR, s.t); lastRPr = rPr;
@@ -1634,7 +1635,8 @@ function enterEdit(key, pt) {
     els = shapeEls(key); for (const e of els) { tx = e.querySelector('.pe-tx'); if (tx) break; } if (!tx) return; pt = null;
   }
   const m = X.dom.get(tx); if (!m) return;
-  X.editing = { tx, txBody: m.tx || ensureTxBody(m.node), key };
+  // 6.10.12: תא טבלה בלי a:txBody: קודם נוסף p:txBody למסגרת הטבלה עצמה (graphicFrame), ו-PowerPoint ביקש לתקן את הקובץ
+  X.editing = { tx, txBody: m.tx || (m.tc ? null : ensureTxBody(m.node)), key };
   if (!m.tx && m.tc) { X.editing.txBody = kid(m.tc, 'txBody') || (() => { const t = aNew(m.tc.ownerDocument, 'txBody'); t.append(aNew(m.tc.ownerDocument, 'bodyPr'), aNew(m.tc.ownerDocument, 'lstStyle'), aNew(m.tc.ownerDocument, 'p')); m.tc.prepend(t); return t; })(); }
   const wasBlank = tx.classList.contains('blank');
   tx.classList.add('editing'); tx.classList.remove('blank');
@@ -2103,7 +2105,8 @@ function wire() {
   addEventListener('copy', X.onCopy, true); addEventListener('cut', X.onCopy, true);
 }
 function pasteTextBox(text) {
-  const lines = String(text).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n').map(x => x.replace(/\s+$/, '')).filter((x, i, a) => x || (i && a[i - 1]));
+  // 6.10.12: ירידת שורה של Word (Shift+Enter) מגיעה כ-\v: שורה חדשה, ולא תו בקרה שפוגם בקובץ
+  const lines = String(text).replace(/\r\n?|[\u000B\f]/g, '\n').replace(/\t/g, '    ').split('\n').map(x => x.replace(/\s+$/, '')).filter((x, i, a) => x || (i && a[i - 1]));
   if (!lines.length) return;
   const w = X.size.w * .8;
   // a size that keeps the text on the slide: long text gets smaller letters (12–24 pt)
@@ -2232,7 +2235,7 @@ function aiSetText(n, paras) {
     // Hebrew body text starts on the right, like in PowerPoint (titles keep the layout's alignment)
     if (!pPr.hasAttribute('algn') && !isTitle) pPr.setAttribute('algn', rtl ? 'r' : 'l');
     if (pPr.attributes.length || pPr.childNodes.length) p.append(pPr);
-    if (t) { const r = aNew(doc, 'r'); const rp = r0 ? r0.cloneNode(true) : aNew(doc, 'rPr'); rp.setAttribute('lang', rtl ? 'he-IL' : 'en-US'); rp.removeAttribute('dirty'); r.append(rp); const tt = aNew(doc, 't'); tt.textContent = t; r.append(tt); p.append(r); }
+    if (t) { const r = aNew(doc, 'r'); const rp = r0 ? r0.cloneNode(true) : aNew(doc, 'rPr'); rp.setAttribute('lang', rtl ? 'he-IL' : 'en-US'); rp.removeAttribute('dirty'); r.append(rp); const tt = aNew(doc, 't'); tt.textContent = xmlSafe(t); /* 6.10.12: בלי תווי בקרה אסורים ב-XML */ r.append(tt); p.append(r); }
     const e = e0 ? e0.cloneNode(true) : aNew(doc, 'endParaRPr', { lang: rtl ? 'he-IL' : 'en-US' }); p.append(e);
     tb.append(p);
   }

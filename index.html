@@ -1361,7 +1361,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.11">סימן</b><span class="ver">6.10.11</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.12">סימן</b><span class="ver">6.10.12</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -2055,7 +2055,9 @@ function deletePicked(){
   const a=S.anns.find(x=>x.id===id);pickAnn(null);if(!a)return false;
   removeAnn(id);toast((a.type==='img'?(a.sig?'החתימה נמחקה':'התמונה נמחקה'):'הטקסט נמחק')+'. Ctrl+Z מחזיר');return true;
 }
-function redoAct(){if(!S.redo.length)return;S.hist.push(histStr());S.anns=histParse(S.redo.pop());S.pages.forEach(drawAnns);}
+// 6.10.12: גם "בצע שוב" מסמן שינוי (קודם: שמירה, ביטול, שמירה, בצע שוב, והשינוי אבד בסגירה בלי אזהרה) ומבטל בחירה של פריט שנעלם
+function redoAct(){if(!S.redo.length)return;S.hist.push(histStr());S.anns=histParse(S.redo.pop());S.pages.forEach(drawAnns);setDirty(true);
+  if(S.picked&&!S.anns.some(a=>a.id===S.picked))pickAnn(null);}
 function removeAnn(id){const k=S.anns.findIndex(a=>a.id===id);if(k<0)return;snapshot();const a=S.anns.splice(k,1)[0];drawAnns(S.pages[a.page]);}
 const pageOf=a=>S.pages[a.page];
 
@@ -2859,7 +2861,7 @@ let saving=false; // 6.10.7: שמירה אחת בכל פעם (Ctrl+S פעמיי�
 /* 6.10.11: קבצים מוצפנים בדיסק שלא כותבים עליהם (נשמר במקומם עותק מתמונות), והעותקים שנשמרו כך. נשמרים לפי ה-handle ולא ב-S, כי הלשוניות (siman-plus.js) מחליפות את S.handle בין קבצים */
 const LOCKED_SRC=new WeakSet(),RASTER_COPY=new WeakSet();
 async function savePdf(saveAs,asPdf){
-  if(!S.bytes||saving)return;
+  if(!S.bytes||saving||!$('busy').classList.contains('hidden'))return; // 6.10.12: לא מתחילים שמירה בזמן שפעולה אחרת רצה
   if(S.office&&!asPdf){openFmt(saveAs);return;}
   document.activeElement&&document.activeElement.blur&&document.activeElement.blur();
   busy(true,'שומר…');saving=true;
@@ -2970,7 +2972,8 @@ function ruleInPx(data,w,X0,X1,Y0,Y1){
 }
 async function ruleMap(P){
   if(P.rc)return P.rc;
-  const vp=P.page.getViewport({scale:1.5});const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
+  const vp=P.page.getViewport({scale:capScale(P.page,1.5)}); // 6.10.12: תקרת פיקסלים (דף ענק)
+  const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
   const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
   try{await P.page.render({canvasContext:ctx,viewport:vp}).promise;}catch(_){}
   return P.rc={vp,w:c.width,data:ctx.getImageData(0,0,c.width,c.height).data};
@@ -3579,7 +3582,8 @@ function fitEdit(a){ // shrink until the text fits the original number of lines 
    as a picture: the translation may grow sideways and downwards into space that is really empty (same color as
    its background, no letters, lines, logo or picture), and only shrinks when there is no room left. */
 async function roomMap(P){
-  const vp=P.page.getViewport({scale:1.5});const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
+  const vp=P.page.getViewport({scale:capScale(P.page,1.5)}); // 6.10.12: תקרת פיקסלים; roomFor משתמש ב-vp.scale
+  const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
   const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
   try{await P.page.render({canvasContext:ctx,viewport:vp}).promise;}catch(_){}
   const m={vp,w:c.width,h:c.height,data:ctx.getImageData(0,0,c.width,c.height).data};c.width=c.height=0;return m;
@@ -4329,7 +4333,8 @@ function resetTess(){const w=tessWorker;tessWorker=null;if(w)Promise.resolve(w).
 async function ocrPage(P){
   /* 6.10.11: הזיהוי רץ על העמוד כפי שהוא מוצג (עם הסיבוב), כדי ש-Tesseract יקבל שורות ישרות. בעמוד מסובב כל שורה שומרת גם נקודת התחלה, אורך וזווית במרחב של העמוד (org/len/rot), והטקסט הנסתר נכתב בשמירה באותה זווית. קודם, בעמוד עם /Rotate 90 השורות נכתבו אנכיות ובגודל של כנקודה אחת */
   const rot=((P.page.rotate||0)%360+360)%360;
-  const v1=P.page.getViewport({scale:1});const scale=Math.max(2,Math.min(3.5,2600/Math.max(v1.width,v1.height)));
+  // 6.10.12: תקרת פיקסלים (capScale); כל החישובים למטה עוברים דרך vp ו-scale הזה
+  const v1=P.page.getViewport({scale:1});const scale=capScale(P.page,Math.max(2,Math.min(3.5,2600/Math.max(v1.width,v1.height))));
   const vp=P.page.getViewport({scale});const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
   const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
   await P.page.render({canvasContext:ctx,viewport:vp}).promise;
@@ -5044,7 +5049,7 @@ function sampleCanvas(c,vp,L){ // background + text colour of a text block on a 
 /* 6.10.11: גם כאן תקרה של כ-16 מיליון פיקסלים (דף גדול כמו A0 בקנה מידה 2 יצא ריק באייפון). כל ההמרות של הנקודות עוברות דרך vp */
 async function renderTo(page,scale){const vp=page.getViewport({scale:capScale(page,scale)});const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);await page.render({canvasContext:ctx,viewport:vp}).promise;return{c,vp};}
 // reads every page of the document as it will be saved (with all edits): text blocks + positions + colours
-async function analyzeForConvert(withBackground,keepDeco,progress,only){
+async function analyzeForConvert(withBackground,keepDeco,progress,only,small){
   const built=await buildPdf();
   const d=await pdfjs.getDocument({data:built.slice(),isEvalSupported:false}).promise;
   const pages=[];const list=only&&only.length?only.filter(i=>i<d.numPages):[...Array(d.numPages).keys()];
@@ -5068,7 +5073,12 @@ async function analyzeForConvert(withBackground,keepDeco,progress,only){
       b.deco=keepDeco&&!ocr&&!!fn.name&&!COMMON_FONTS.test(fontFace(fn.name)); // optional: text in special fonts stays part of the picture // big text in a special font (titles) stays part of the picture
     }
     const view=page.view;const all=blocks.flatMap(b=>b.lines);
-    pages.push({idx:i,page,w:view[2]-view[0],h:view[3]-view[1],ox:view[0],oy:view[1],blocks,ocr,orig,colL:all.length?Math.min(...all.map(l=>l.x0)):view[0],colR:all.length?Math.max(...all.map(l=>l.x1)):view[2]});
+    const pg={idx:i,page,w:view[2]-view[0],h:view[3]-view[1],ox:view[0],oy:view[1],blocks,ocr,colL:all.length?Math.min(...all.map(l=>l.x0)):view[0],colR:all.length?Math.max(...all.map(l=>l.x1)):view[2]};
+    /* 6.10.12: הציור המלא של העמוד (קנה מידה 2) משוחרר מיד, ולא נשמר עד סוף ההמרה (כ-800MB ל-100 עמודים באייפון). ל-AI נשמרת רק תמונה קטנה */
+    if(small){const k=Math.min(1,1000/orig.c.width),sm=document.createElement('canvas');sm.width=Math.round(orig.c.width*k);sm.height=Math.round(orig.c.height*k);
+      sm.getContext('2d').drawImage(orig.c,0,0,sm.width,sm.height);pg.smallUrl=sm.toDataURL('image/jpeg',.82);sm.width=sm.height=0;}
+    orig.c.width=orig.c.height=0;P.rc=null;
+    pages.push(pg);
   }
   if(withBackground){ // the same pages without the text that becomes editable
     const doc=await PDFLib.PDFDocument.load(built,{ignoreEncryption:true});
@@ -5081,9 +5091,10 @@ async function analyzeForConvert(withBackground,keepDeco,progress,only){
       if(pages[i].ocr)for(const b of pages[i].blocks)if(!b.deco)for(const l of b.lines){ // scanned page: paint over the words
         const[a,c]=r.vp.convertToViewportPoint(l.x0,l.y1),[e,f]=r.vp.convertToViewportPoint(l.x1,l.y0);ctx.fillStyle=b.bg;ctx.fillRect(Math.min(a,e)-2,Math.min(c,f)-2,Math.abs(e-a)+4,Math.abs(f-c)+4);}
       // text that isn't visibly drawn (hidden copies behind pictures) must not become a visible text box
-      const oc=pages[i].orig.c.getContext('2d');
+      let oc=null,o2=null; // 6.10.12: העמוד המקורי מצויר שוב כאן, עמוד אחד בכל פעם, במקום להחזיק את כולם בזיכרון
       for(const b of pages[i].blocks)for(const l of b.lines){
         if(b.deco||pages[i].ocr)continue;
+        if(!oc){o2=await renderTo(pages[i].page,2);oc=o2.c.getContext('2d');}
         const[a,c]=r.vp.convertToViewportPoint(l.x0,l.y1),[e,f]=r.vp.convertToViewportPoint(l.x1,l.y0);
         const X=Math.max(0,Math.floor(Math.min(a,e))),Y=Math.max(0,Math.floor(Math.min(c,f))),W=Math.max(1,Math.min(r.c.width-X,Math.ceil(Math.abs(e-a)))),H=Math.max(1,Math.min(r.c.height-Y,Math.ceil(Math.abs(f-c))));
         const A=oc.getImageData(X,Y,W,H).data,B=ctx.getImageData(X,Y,W,H).data;let changed=0;
@@ -5091,6 +5102,7 @@ async function analyzeForConvert(withBackground,keepDeco,progress,only){
         l.hidden=changed<W*H*.004;
       }
       pages[i].bgUrl=r.c.toDataURL('image/jpeg',.9);
+      if(o2)o2.c.width=o2.c.height=0;r.c.width=r.c.height=0; // 6.10.12: משחררים מיד
     }
     dc.destroy();
   }
@@ -5121,7 +5133,9 @@ async function convertLight(kind,idx){
   if(kind==='jpg'||kind==='png'){
     const files=[];
     /* 6.10.11: התמונות נוצרות מהמסמך כמו שהוא יישמר (חתימות, טקסט, סימונים, ערכי טופס, מחיקות). קודם צוירו העמודים המקוריים, והחתימה והשינויים לא הופיעו בתמונה */
-    let bd=null;if(S.anns.length||S.hasForm){$('busyMsg').textContent='מכין את העמודים…';bd=await pdfjs.getDocument({data:await buildPdf(),isEvalSupported:false}).promise;}
+    /* 6.10.12: בונים מחדש רק כשיש סימון/שינוי באחד העמודים שמייצאים (או טופס). כל השינויים שהבנייה מוסיפה לעמוד נשמרים ב-S.anns לפי a.page */
+    const want=new Set(idx);
+    let bd=null;if(S.anns.some(a=>want.has(a.page))||S.hasForm){$('busyMsg').textContent='מכין את העמודים…';bd=await pdfjs.getDocument({data:await buildPdf(),isEvalSupported:false}).promise;}
     try{
     for(const [k,i] of idx.entries()){
       $('busyMsg').textContent=`מצייר עמוד ${i+1} (${k+1} מתוך ${idx.length})…`;
@@ -5389,14 +5403,13 @@ async function buildDocxSmart(pages,progress){
   return z.generateAsync({type:'uint8array',compression:'DEFLATE'});
 }
 async function convertSmart(idx){
-  const pages=await analyzeForConvert(true,false,m=>$('busyMsg').textContent=m,idx); // also gives a text-free picture of each page
+  const pages=await analyzeForConvert(true,false,m=>$('busyMsg').textContent=m,idx,true); // also gives a text-free picture of each page
   let done=0;const queue=pages.slice();
   const prep=async pg=>{
-    const r=pg.orig;
     const bgImg=new Image();bgImg.src=pg.bgUrl;await bgImg.decode();const bc=document.createElement('canvas');bc.width=bgImg.naturalWidth;bc.height=bgImg.naturalHeight;bc.getContext('2d').drawImage(bgImg,0,0);pg.canvas=bc;
-    const small=document.createElement('canvas');const k=Math.min(1,1000/r.c.width);small.width=Math.round(r.c.width*k);small.height=Math.round(r.c.height*k);
-    small.getContext('2d').drawImage(r.c,0,0,small.width,small.height);
-    try{pg.ai=await aiLayout(small.toDataURL('image/jpeg',.82).split(',')[1],linesForAI(pg),`עמוד ${pg.idx+1}`);}catch(e){pg.aiError=e.message;pg.ai=null;}
+    // 6.10.12: התמונה הקטנה (עד 1000 פיקסלים ברוחב) מוכנה כבר מ-analyzeForConvert
+    try{pg.ai=await aiLayout(pg.smallUrl.split(',')[1],linesForAI(pg),`עמוד ${pg.idx+1}`);}catch(e){pg.aiError=e.message;pg.ai=null;}
+    pg.smallUrl=null;
     done++;$('busyMsg').textContent=`ה-AI קורא את העמודים… ${done} מתוך ${pages.length} מוכנים`;
   };
   $('busyMsg').textContent=`ה-AI קורא את העמודים… 0 מתוך ${pages.length} מוכנים`;
@@ -5519,7 +5532,7 @@ function openSplit(indices){
 async function pageIdName(i){
   const P=S.pages[i];let lines=await pageLines(P);
   // scanners often embed a garbled text layer; read the page ourselves in that case
-  if(!lines||!lines.length||(!P.ocr&&textQuality(lines)<.6)){await ocrPage(P);lines=P.lines;}
+  if(!lines||!lines.length||(!P.ocr&&textQuality(lines)<.6)){const was=P.ocr;await ocrPage(P);lines=P.lines;if(!was&&P.ocr)setDirty(true);} // 6.10.12: טקסט ה-OCR נשמר בקובץ, אז יש שינוי לשמור
   if(!lines||!lines.length)return null;
   const top=lines.slice().sort((a,b)=>b.base-a.base);
   const norm=t=>t.replace(/(\d)\s+(?=\d)/g,'$1');
@@ -5535,7 +5548,7 @@ async function pageIdName(i){
   }
   if(!id){ // second look: just the top of the page, where document numbers usually are
     try{
-      const v1=P.page.getViewport({scale:1}),sc=Math.min(4,3000/v1.width),vp=P.page.getViewport({scale:sc});
+      const v1=P.page.getViewport({scale:1}),sc=capScale(P.page,Math.min(4,3000/v1.width)),vp=P.page.getViewport({scale:sc}); // 6.10.12: תקרת פיקסלים (דף צר וארוך מאוד)
       const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height*.22);
       const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
       await P.page.render({canvasContext:ctx,viewport:vp}).promise;
@@ -5585,7 +5598,7 @@ async function printDoc(){
     for(let i=1;i<=d.numPages;i++){
       $('busyMsg').textContent=`מכין להדפסה… עמוד ${i} מתוך ${d.numPages}`;
       // 6.10.9: מסמך ארוך מצויר ברזולוציה נמוכה יותר (1.5 = כ-108dpi), והתמונה היא Blob ולא dataURL כבד
-      const pg=await d.getPage(i);const vp=pg.getViewport({scale:d.numPages>20?1.5:2.5});
+      const pg=await d.getPage(i);const vp=pg.getViewport({scale:capScale(pg,d.numPages>20?1.5:2.5)}); // 6.10.12: תקרת פיקסלים
       const c=document.createElement('canvas');c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
       const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
       await pg.render({canvasContext:ctx,viewport:vp}).promise;pg.cleanup();
@@ -5852,12 +5865,15 @@ function cmdRender(){
     li.append(b);ul.append(li);
   });
 }
+const isBusy=()=>!$('busy').classList.contains('hidden'); // 6.10.12: מסך "עובד…" פתוח
 function cmdRun(c){
   $('cmdDlg').close();
+  if(isBusy())return; // 6.10.12: לא מריצים פקודה בזמן עבודה (שמירה ישנה באמצע בנייה)
   if(c.doc&&!S.doc){afterOpen=c.run;$('openBtn').click();return;}
   try{c.run();}catch(e){console.error(e);}
 }
 function openCmd(){
+  if(isBusy())return; // 6.10.12: Ctrl+K לא עוקף את מסך העבודה
   const d=$('cmdDlg');if(d.open){$('cmdIn').select();return;}
   document.querySelectorAll('dialog[open]').forEach(x=>{if(x!==d&&x.id!=='regDlg')x.close();});
   if($('regDlg').open)return;

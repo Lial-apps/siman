@@ -615,9 +615,11 @@ function tableXml(T, ctx) {
   const indPt = rtl ? A.colR - T.x1 : T.x0 - A.colL; const centered = Math.abs(((T.x0 + T.x1) / 2) - (A.colL + A.colR) / 2) < 6 && indPt > 6;
   let x = `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/>${rtl ? '<w:bidiVisual/>' : ''}<w:tblW w:w="${Math.round(tw * TW)}" w:type="dxa"/>${centered ? '<w:jc w:val="center"/>' : indPt > 3 ? `<w:tblInd w:w="${Math.round(indPt * TW)}" w:type="dxa"/>` : ''}${brd}<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="28" w:type="dxa"/><w:left w:w="85" w:type="dxa"/><w:bottom w:w="28" w:type="dxa"/><w:right w:w="85" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>`;
   x += `<w:tblGrid>${order.map(c => `<w:gridCol w:w="${Math.round(colsPt[c] * TW)}"/>`).join('')}</w:tblGrid>`;
+  // 6.10.12: שורה דקה שמדלגים עליה: התוכן של תא ממוזג שמתחיל בה נכתב בשורה הראשונה שנשארת (קודם הטקסט שלו ירד)
+  const skip = r => { const hpt = (T.ys[r + 1] - T.ys[r]) / k; return hpt < 3 || (hpt < 14 && !T.cells.some(z => z.r0 <= r && r <= z.r1 && z.lines.length)); };
+  const top0 = z => { for (let r = z.r0; r <= z.r1; r++) if (!skip(r)) return r; return z.r0; };
   for (let r = 0; r < T.R; r++) {
-    const hpt = (T.ys[r + 1] - T.ys[r]) / k; if (hpt < 3) continue;
-    if (hpt < 14 && !T.cells.some(z => z.r0 <= r && r <= z.r1 && z.lines.length)) continue; // a sliver between two close lines
+    const hpt = (T.ys[r + 1] - T.ys[r]) / k; if (skip(r)) continue; // a sliver between two close lines
     x += `<w:tr><w:trPr><w:trHeight w:val="${Math.round(hpt * TW)}" w:hRule="atLeast"/><w:cantSplit/></w:trPr>`;
     // the cells of this row in the grid order (right to left in Hebrew)
     const seen = new Set();
@@ -625,10 +627,10 @@ function tableXml(T, ctx) {
       const cell = T.cells.find(z => z.c0 <= c && c <= z.c1 && z.r0 <= r && r <= z.r1);
       const key = cell ? cell : { c0: c, c1: c, r0: r, r1: r, lines: [] }; if (seen.has(key)) continue; seen.add(key);
       const span = key.c1 - key.c0 + 1; const wpt = colsPt.slice(key.c0, key.c1 + 1).reduce((a, b) => a + b, 0);
-      const vm = key.r1 > key.r0 ? (r === key.r0 ? '<w:vMerge w:val="restart"/>' : '<w:vMerge/>') : '';
+      const vm = key.r1 > key.r0 ? (r === top0(key) ? '<w:vMerge w:val="restart"/>' : '<w:vMerge/>') : '';
       const fill = key.fill && opt.colors ? `<w:shd w:val="clear" w:color="auto" w:fill="${key.fill}"/>` : '';
-      if (r === key.r0) { const cx = (T.xs[key.c0] + T.xs[key.c1 + 1]) / 2 / k + (T.x0 - T.xs[0] / k); for (const l of key.lines) { const lc = (l.x0 + l.x1) / 2; l.center = Math.abs(lc - (T.x0 + (T.xs[key.c0] + T.xs[key.c1 + 1]) / 2 / k - T.xs[0] / k)) < l.size * 1.2 && (l.x1 - l.x0) < wpt * .8; } }
-      const inner = r === key.r0 ? cellParas(key.lines, A, ctx, rtl) : `<w:p><w:pPr>${rtl ? '<w:bidi/>' : ''}<w:spacing w:before="0" w:after="0"/></w:pPr></w:p>`;
+      if (r === top0(key)) { const cx = (T.xs[key.c0] + T.xs[key.c1 + 1]) / 2 / k + (T.x0 - T.xs[0] / k); for (const l of key.lines) { const lc = (l.x0 + l.x1) / 2; l.center = Math.abs(lc - (T.x0 + (T.xs[key.c0] + T.xs[key.c1 + 1]) / 2 / k - T.xs[0] / k)) < l.size * 1.2 && (l.x1 - l.x0) < wpt * .8; } }
+      const inner = r === top0(key) ? cellParas(key.lines, A, ctx, rtl) : `<w:p><w:pPr>${rtl ? '<w:bidi/>' : ''}<w:spacing w:before="0" w:after="0"/></w:pPr></w:p>`;
       x += `<w:tc><w:tcPr><w:tcW w:w="${Math.round(wpt * TW)}" w:type="dxa"/>${span > 1 ? `<w:gridSpan w:val="${span}"/>` : ''}${vm}${fill}<w:vAlign w:val="center"/></w:tcPr>${inner}</w:tc>`;
     }
     x += '</w:tr>';
@@ -990,7 +992,10 @@ function make() {
   const togglePop = on => { q('cvxPop').classList.toggle('hidden', !on); q('cvxOptB').setAttribute('aria-expanded', on); };
   q('cvxOptB').onclick = () => togglePop(q('cvxPop').classList.contains('hidden'));
   document.addEventListener('pointerdown', e => { if (!q('cvxPop').classList.contains('hidden') && !e.target.closest('.cvx-opts')) togglePop(false); });
-  root.querySelectorAll('[data-o]').forEach(i => i.onchange = () => { const k = i.dataset.o; st.opt[k] = i.type === 'checkbox' ? i.checked : i.value; saveSt(); rebuild().catch(e => { console.error(e); toast('ההמרה נכשלה: ' + (e && e.message || e)); }); /* 6.10.11: כשל בבנייה מחדש מוצג למשתמש */ });
+  root.querySelectorAll('[data-o]').forEach(i => i.onchange = () => { const k = i.dataset.o; st.opt[k] = i.type === 'checkbox' ? i.checked : i.value; saveSt(); const p = rebuild(), mine = rebuilding; p.catch(e => { console.error(e); toast('ההמרה נכשלה: ' + (e && e.message || e)); /* 6.10.11: כשל בבנייה מחדש מוצג למשתמש */
+    // 6.10.12: הבנייה נכשלה: האפשרויות חוזרות לאלה של הקובץ שבתוצאה, כדי שהשמירה והמסך יתאימו לו
+    if (mine !== rebuilding || !result || !result.opt) return; Object.assign(st.opt, result.opt); saveSt();
+    root.querySelectorAll('[data-o]').forEach(x => { if (x.type === 'checkbox') x.checked = !!st.opt[x.dataset.o]; else x.value = st.opt[x.dataset.o]; }); }); });
   q('cvxAgain').onclick = () => show('pick');
   // 6.10.7: שמירה שנכשלה מודיעה (ביטול של חלון השמירה לא)
   q('cvxSave').onclick = async () => { if (!result) return; try { if (await saveBytes(result.name, result.bytes, 'docx')) toast('נשמר: ' + result.name); } catch (e) { if (e && e.name === 'AbortError') return; console.error(e); toast('השמירה נכשלה: ' + (e && e.message || e)); } };
@@ -1085,24 +1090,27 @@ async function runWord(idx) {
 }
 let rebuilding = null;
 async function rebuild(first) {
-  if (!state) return; const my = rebuilding = {};
-  const r = await build(state, { ...st.opt }, state.name); if (my !== rebuilding) return;
-  result = { bytes: r.bytes, name: state.name, stats: r.stats };
+  if (!state) return; const my = rebuilding = {}, opt = { ...st.opt };
+  const r = await build(state, opt, state.name); if (my !== rebuilding) return;
+  result = { bytes: r.bytes, name: state.name, stats: r.stats, opt };   // 6.10.12: האפשרויות שהקובץ נבנה בהן
   const s = r.stats, chip = (n, t) => n ? `<span class="cvx-stat"><b>${n}</b> ${t}</span>` : '';
   ui.q('cvxStats').innerHTML = chip(s.pages, s.pages === 1 ? 'עמוד' : 'עמודים') + chip(s.p, 'פסקאות') + chip(s.h, 'כותרות') + chip(s.list, 'פריטי רשימה') + chip(s.table, s.table === 1 ? 'טבלה' : 'טבלאות') + chip(s.img, s.img === 1 ? 'תמונה' : 'תמונות');
   try { const f = new File([r.bytes], state.name); ui.q('cvxShare').classList.toggle('hidden', !(navigator.share && navigator.canShare && navigator.canShare({ files: [f] }))); } catch (_) {}
   if (first) { ui.q('cvxPOi').innerHTML = state.pages.map(p => `<img src="${p.thumb}" alt="עמוד ${p.idx + 1} במקור" loading="lazy">`).join(''); setView(window.matchMedia('(max-width:760px)').matches ? 'word' : 'both'); }
-  await preview(r.bytes);
+  await preview(r.bytes, my);
 }
-async function preview(bytes) {
-  const host = ui.q('cvxDoc'); host.innerHTML = '<p class="cvx-wait">מכין תצוגה…</p>';
+// 6.10.12: תצוגה ישנה שמסתיימת אחרי חדשה לא דורסת אותה (בדיקה אחרי כל המתנה)
+async function preview(bytes, my) {
+  const host = ui.q('cvxDoc'), old = () => my && my !== rebuilding; if (old()) return; host.innerHTML = '<p class="cvx-wait">מכין תצוגה…</p>';
   try {
     if (!window.docx) await loadScript('docx-preview.min.js');
+    if (old()) return;
     const box = document.createElement('div');
     await window.docx.renderAsync(bytes, box, null, { className: 'cvxd', inWrapper: true, breakPages: true, ignoreLastRenderedPageBreak: true, experimental: true, renderHeaders: true, renderFooters: true, useBase64URL: true });
+    if (old()) return;
     box.querySelectorAll('section.cvxd').forEach(sec => sec.setAttribute('dir', 'rtl'));
     host.innerHTML = ''; host.append(box); if (window.docxRtlFloats) window.docxRtlFloats(box); fitDoc();
-  } catch (e) { console.warn(e); host.innerHTML = '<p class="cvx-wait">אין תצוגה מקדימה במכשיר הזה, אבל הקובץ מוכן לשמירה ולפתיחה.</p>'; }
+  } catch (e) { console.warn(e); if (old()) return; host.innerHTML = '<p class="cvx-wait">אין תצוגה מקדימה במכשיר הזה, אבל הקובץ מוכן לשמירה ולפתיחה.</p>'; }
 }
 function fitDoc() {
   if (!ui) return; const host = ui.q('cvxDoc'), pane = ui.q('cvxPW'), box = host.firstElementChild; const sec = host.querySelector('section'); if (!sec || !box) return;
