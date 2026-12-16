@@ -484,6 +484,9 @@ function renderText(X, ctx, sp, txBody, host, o) {
         d.append(s); if (t) any = true;
       } else if (n.localName === 'br') d.append(document.createElement('br'));
     }
+    // 6.10.18: a line is as tall as its own text, as in PowerPoint, not as the list level's default size
+    // (12pt text under an 18pt default got 18pt lines and ran out of its box). Display only: saving reads data-sz.
+    if (any) { let mx = 0; for (const s of d.querySelectorAll('span')) { if (!s.style.fontSize) s.style.fontSize = d.style.fontSize; mx = Math.max(mx, parseFloat(s.style.fontSize) || 0); } if (mx) d.style.fontSize = mx + 'pt'; }
     if (!any) { d.classList.add('empty'); const e = kid(p, 'endParaRPr'); if (e && e.hasAttribute('sz')) d.style.fontSize = (num(at(e, 'sz')) / 100 * scale) + 'pt'; if (!d.lastChild || d.lastChild.nodeName !== 'BR') d.append(document.createElement('br')); }
     else allEmpty = false;
     inner.append(d);
@@ -538,6 +541,22 @@ function groupMap(g, parentMap) {
   const m = b => ({ ...b, x: (ox + (b.x * PT - cx) * sx) / PT, y: (oy + (b.y * PT - cy) * sy) / PT, w: b.w * sx, h: b.h * sy });
   return parentMap ? b => parentMap(m(b)) : m;
 }
+// 6.10.18: a chart is drawn from the numbers saved inside the chart part (xl-charts.js, the Excel editor's
+// chart drawing), so it shows even when its workbook is a link to another place
+function drawChart(X, n, div, b, R) {
+  const XC = window.XL_CHARTS, c = n.getElementsByTagNameNS(XC ? XC.NS.c : '', 'chart')[0];
+  if (!XC || !c || !R) return false;
+  const r = R.get(c.getAttributeNS(NS.r, 'id') || at(c, 'r:id')), text = r && !r.external && X.files.get(r.target);
+  if (typeof text !== 'string') return false;
+  try {
+    const theme = [...X.files.keys()].find(k => /^ppt\/theme\/theme\d+\.xml$/.test(k));
+    const acc = X.chartAcc || (X.chartAcc = XC.accents(p => p === 'xl/theme/theme1.xml' && theme ? X.files.get(theme) : null));
+    const m = XC.parse(text, acc); if (!m) return false;
+    const W = b.w * 4 / 3, H = b.h * 4 / 3; // pt → px, the units the drawing is measured in
+    div.innerHTML = XC.svg(m, W, H, null, { acc, pxW: '100%', pxH: '100%' });
+    return true;
+  } catch (e) { console.warn('chart', e); return false; }
+}
 function place(div, b) {
   Object.assign(div.style, { left: b.x + 'pt', top: b.y + 'pt', width: Math.max(0, b.w) + 'pt', height: Math.max(0, b.h) + 'pt' });
   const t = []; if (b.rot) t.push(`rotate(${b.rot}deg)`); if (b.fh) t.push('scaleX(-1)'); if (b.fv) t.push('scaleY(-1)');
@@ -554,6 +573,9 @@ function drawNode(X, ctx, n, parent, map, o) {
   const div = document.createElement('div'); div.className = 'pe-sp'; place(div, b);
   if (o.live) { X.dom.set(div, { node: n, top: o.top }); div.dataset.k = X.keyOf(o.top); }
   parent.append(div);
+  // 6.10.18: an object marked hidden (like the think-cell object in a layout) is kept in the file but not shown
+  const nv = kids(n).find(c => /^nv/.test(c.localName)), cnv = nv && kid(nv, 'cNvPr');
+  if (cnv && /^(1|true)$/.test(at(cnv, 'hidden') || '')) div.style.display = 'none';
   const R = o.R;
   if (ln === 'pic') {
     const bf = kid(n, 'blipFill'); const u = blipUrl(X, bf, R);
@@ -573,7 +595,7 @@ function drawNode(X, ctx, n, parent, map, o) {
     if (tbl) drawTable(X, ctx, n, tbl, div, b, o);
     else { const img = n.getElementsByTagNameNS(NS.a, 'blip')[0]; const u = img && blipUrl(X, img.parentNode, R);
       if (u) { const i = document.createElement('img'); i.src = u; i.className = 'fill'; i.alt = ''; div.append(i); }
-      else { div.classList.add('pe-missing'); div.textContent = /chart/.test(n.innerHTML || ser(n)) ? 'תרשים' : 'אובייקט'; } }
+      else if (!drawChart(X, n, div, b, R)) { div.classList.add('pe-missing'); div.textContent = /chart/.test(n.innerHTML || ser(n)) ? 'תרשים' : 'אובייקט'; } }
     return;
   }
   // a shape: geometry, fill, line, text
@@ -1508,6 +1530,8 @@ const CSS2 = `
 .pe-slide .pe-tx.vert{writing-mode:vertical-rl}
 .pe-slide .pe-txi{outline:none;min-height:1em;word-wrap:break-word;overflow-wrap:break-word}
 .pe-slide .pp{margin:0;white-space:pre-wrap}
+/* 6.10.18: the app's own .empty (its empty screen: padding and scroll) must not reach an empty paragraph */
+.pp.empty{position:static;inset:auto;display:block;padding:0;overflow:visible;place-items:normal}
 .pe-slide .pp[data-bu]:not(.empty)::before{content:attr(data-bu);display:inline-block;min-width:1.1em;text-indent:0;color:var(--bu,inherit);margin-inline-end:.35em}
 .pe-slide .pp.hang[data-bu]:not(.empty)::before{width:var(--bw);min-width:0;margin-inline-end:0}
 .pe-slide .pe-tbl{border-collapse:collapse;width:100%;height:100%;table-layout:fixed}
