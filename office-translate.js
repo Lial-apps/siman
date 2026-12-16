@@ -33,6 +33,7 @@ const liveKind = () => Object.keys(ED).find(k => document.getElementById(ED[k].i
 // the element order Word expects inside a paragraph's / run's properties
 const PPR = ['pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr', 'suppressLineNumbers', 'pBdr', 'shd', 'tabs', 'suppressAutoHyphens', 'kinsoku', 'wordWrap', 'overflowPunct', 'topLinePunct', 'autoSpaceDE', 'autoSpaceDN', 'bidi', 'adjustRightInd', 'snapToGrid', 'spacing', 'ind', 'contextualSpacing', 'mirrorIndents', 'suppressOverlap', 'jc', 'textDirection', 'textAlignment', 'textboxTightWrap', 'outlineLvl', 'divId', 'cnfStyle', 'rPr', 'sectPr', 'pPrChange'];
 const RPR = ['rStyle', 'rFonts', 'b', 'bCs', 'i', 'iCs', 'caps', 'smallCaps', 'strike', 'dstrike', 'outline', 'shadow', 'emboss', 'imprint', 'noProof', 'snapToGrid', 'vanish', 'webHidden', 'color', 'spacing', 'w', 'kern', 'position', 'sz', 'szCs', 'highlight', 'u', 'effect', 'bdr', 'shd', 'fitText', 'vertAlign', 'rtl', 'cs', 'em', 'lang', 'eastAsianLayout', 'specVanish', 'oMath', 'rPrChange'];
+const SECTPR = ['headerReference', 'footerReference', 'footnotePr', 'endnotePr', 'type', 'pgSz', 'pgMar', 'paperSrc', 'pgBorders', 'lnNumType', 'pgNumType', 'cols', 'formProt', 'vAlign', 'noEndnote', 'titlePg', 'textDirection', 'bidi', 'rtlGutter', 'docGrid', 'printerSettings', 'sectPrChange'];
 const TBLPR = ['tblStyle', 'tblpPr', 'tblOverlap', 'bidiVisual', 'tblStyleRowBandSize', 'tblStyleColBandSize', 'tblW', 'jc', 'tblCellSpacing', 'tblInd', 'tblBorders', 'shd', 'tblLayout', 'tblCellMar', 'tblLook', 'tblCaption', 'tblDescription', 'tblPrChange'];
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const kids = (el, name) => [...el.childNodes].filter(n => n.nodeType === 1 && n.nodeName === name);
@@ -137,15 +138,48 @@ function wordDir(doc, u, rtl) {
     if (rtl) setOrdered(rPr, doc.createElementNS(W, 'w:rtl'), RPR, 'w:'); else { const x = kid(rPr, 'w:rtl'); if (x) x.remove(); }
   }
 }
+const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 function slideDir(doc, u, rtl) {
   if (u.rtl === rtl || !once(u.root)) return;
-  const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
   let pPr = kid(u.root, 'a:pPr'); if (!pPr) { pPr = doc.createElementNS(A, 'a:pPr'); u.root.insertBefore(pPr, u.root.firstChild); }
   if (rtl) pPr.setAttribute('rtl', '1'); else pPr.removeAttribute('rtl');
   const a = pPr.getAttribute('algn');
-  if (a === 'l') pPr.setAttribute('algn', 'r'); else if (a === 'r') pPr.setAttribute('algn', 'l'); // centered / inherited alignment stays
+  if (a === 'l') pPr.setAttribute('algn', 'r'); else if (a === 'r') pPr.setAttribute('algn', 'l');
+  // 6.10.20: right-to-left in full: text in a slide's box or table cell that took the default (left) alignment
+  // starts at the right too. Centered titles (ctrTitle, subTitle), charts and SmartArt keep what they inherit
+  else if (!a && rtl) {
+    const body = u.root.parentNode, sp = body && body.nodeName === 'p:txBody' ? body.parentNode : null;
+    const ph = sp && sp.getElementsByTagName('p:ph')[0], phT = ph && ph.getAttribute('type');
+    if ((sp && !/^(ctrTitle|subTitle)$/.test(phT || '')) || (body && body.parentNode && body.parentNode.nodeName === 'a:tc')) pPr.setAttribute('algn', 'r');
+  }
 }
-function writeUnit(doc, kind, u, t, rtl) {
+/* 6.10.20: Hebrew and Arabic are written in a font that has their letters: David where the original was a serif
+   font (Times, Georgia…), otherwise Arial (Arabic always Arial: David has no Arabic letters) */
+const SERIF = /times|georgia|cambria|garamond|palatino|antiqua|baskerville|schoolbook|bodoni|serif|david|frank|narkis/i;
+const rtlFont = (target, orig) => target === 'he' && SERIF.test(orig || '') ? 'David' : 'Arial';
+const LANG_TAG = { he: 'he-IL', ar: 'ar-SA' };
+const ARPR = ['ln', 'noFill', 'solidFill', 'gradFill', 'blipFill', 'pattFill', 'grpFill', 'effectLst', 'effectDag', 'highlight', 'uLnTx', 'uLn', 'uFillTx', 'uFill', 'latin', 'ea', 'cs', 'sym', 'hlinkClick', 'hlinkMouseOver', 'rtl', 'extLst'];
+function runFont(doc, kind, u, target) {
+  for (const s of u.segs) for (const t of s.ts) {
+    const r = t.parentNode;
+    if (kind === 'docx' && r.nodeName === 'w:r') {
+      let rPr = kid(r, 'w:rPr'); if (!rPr) { rPr = doc.createElementNS(W, 'w:rPr'); r.insertBefore(rPr, r.firstChild); }
+      const f = ensure(doc, rPr, 'w:rFonts', RPR, 'w:'), nf = rtlFont(target, f.getAttribute('w:ascii') || f.getAttribute('w:cs'));
+      ['ascii', 'hAnsi', 'cs'].forEach(k => f.setAttributeNS(W, 'w:' + k, nf));
+      ['asciiTheme', 'hAnsiTheme', 'cstheme'].forEach(k => f.removeAttribute('w:' + k));
+      // Word sizes and styles Hebrew letters by the "complex script" twins (szCs, bCs, iCs): without them the
+      // translation comes out in the default size, not bold, not italic
+      for (const [a, b] of [['w:sz', 'w:szCs'], ['w:b', 'w:bCs'], ['w:i', 'w:iCs']]) { const x = kid(rPr, a); if (x && !kid(rPr, b)) { const y = doc.createElementNS(W, b), v = x.getAttribute('w:val'); if (v != null) y.setAttributeNS(W, 'w:val', v); setOrdered(rPr, y, RPR, 'w:'); } }
+      const lg = ensure(doc, rPr, 'w:lang', RPR, 'w:'); lg.setAttributeNS(W, 'w:bidi', LANG_TAG[target]);
+    } else if (r.nodeName === 'a:r') {
+      let rPr = kid(r, 'a:rPr'); if (!rPr) { rPr = doc.createElementNS(A, 'a:rPr'); r.insertBefore(rPr, r.firstChild); }
+      const old = kid(rPr, 'a:latin'), nf = rtlFont(target, old && old.getAttribute('typeface'));
+      for (const n of ['a:latin', 'a:cs']) { const e = doc.createElementNS(A, n); e.setAttribute('typeface', nf); setOrdered(rPr, e, ARPR, 'a:'); }
+      rPr.setAttribute('lang', LANG_TAG[target]);
+    }
+  }
+}
+function writeUnit(doc, kind, u, t, rtl, target) {
   // the paragraph's translation goes into the run that held most of its text, so it keeps the paragraph's
   // main look (font, size, color); the other runs are emptied
   let main = 0; u.segs.forEach((g, i) => { if (g.text.trim().length > u.segs[main].text.trim().length) main = i; });
@@ -155,6 +189,7 @@ function writeUnit(doc, kind, u, t, rtl) {
   }));
   if (kind === 'docx') wordDir(doc, u, rtl);
   else if (kind === 'pptx') slideDir(doc, u, rtl);
+  if (rtl && target) runFont(doc, kind, u, target);
 }
 
 /* ------------------------------------------------------------ the whole file */
@@ -194,8 +229,11 @@ async function translateBytes(kind, bytes, target, progress, stop, via) {
     for (const u of d.us) {
       const ls = linesOf(u); let any = false;
       const t = ls.map(l => { if (!LETTER.test(l)) return l; const x = map.get(l); if (x) { any = true; return x; } left++; return l; }).join('\n');
-      if (any) { writeUnit(d.doc, kind, u, t, rtl); n++; }
+      if (any) { writeUnit(d.doc, kind, u, t, rtl, target); n++; }
     }
+    // 6.10.20: a Word section reads right-to-left (columns, page numbers). A slide's table keeps its column order:
+    // pictures laid over its cells are separate shapes and would no longer match their columns
+    if (kind === 'docx' && rtl) for (const sp of [...d.doc.getElementsByTagNameNS(W, 'sectPr')]) if (!kid(sp, 'w:bidi')) setOrdered(sp, d.doc.createElementNS(W, 'w:bidi'), SECTPR, 'w:');
     let x = new XMLSerializer().serializeToString(d.doc.documentElement);
     zip.file(d.n, XML_HEAD + x);
   }
@@ -214,6 +252,13 @@ async function translateBytes(kind, bytes, target, progress, stop, via) {
       for (const tp of [...d.doc.getElementsByTagNameNS(W, 'tblPr')]) { const b = kid(tp, 'w:bidiVisual'); if (!rtl && b) b.remove(); else if (rtl && !b) setOrdered(tp, d.doc.createElementNS(W, 'w:bidiVisual'), TBLPR, 'w:'); }
       zip.file(d.n, XML_HEAD + new XMLSerializer().serializeToString(d.doc.documentElement));
     }
+  }
+  // 6.10.20: a workbook translated into Hebrew or Arabic uses David or Arial in all its fonts (the theme font is
+  // dropped, otherwise Excel keeps showing it)
+  if (kind === 'xlsx' && rtl) for (const p of ['xl/styles.xml', 'xl/sharedStrings.xml']) {
+    const f = zip.file(p); if (!f) continue;
+    const x = (await f.async('string')).replace(/<(name|rFont) val="([^"]*)"\/>/g, (m, tag, v) => `<${tag} val="${rtlFont(target, v)}"/>`).replace(/<scheme val="[^"]*"\/>/g, '');
+    zip.file(p, x);
   }
   // a sheet turns right-to-left for Hebrew and Arabic, and back for the other languages
   if (kind === 'xlsx') {
@@ -274,18 +319,17 @@ const CSS = `
 function injectCss() { if (document.getElementById('otrCss')) return; const s = document.createElement('style'); s.id = 'otrCss'; s.textContent = CSS; document.head.append(s); }
 // 6.10.3: the window also says who translates and lets the person choose: the free built-in translation,
 // their own Claude (API key), or a ready request in their own Claude chat (subscription, no key)
-// 6.10.19: and the file itself, attached in a Claude chat with an exact request (window.trFilePrompt, index.html)
-const WHO = [['builtin', 'מובנה · חינם'], ['claude', 'Claude שלי (מפתח)'], ['chat', "בצ'אט של Claude"], ['file', "קובץ לצ'אט של Claude"]];
+// 6.10.20: only two now: the built-in translation (Google Gemini) and the Claude chat. Your own key and the
+// whole file in the chat are no longer offered here (the PDF panel still sends a file to the chat)
+const WHO = [['builtin', 'מובנה · חינם · Gemini'], ['chat', "בצ'אט של Claude"]];
 const WHO_NOTE = {
-  file: "סימן שומר עותק של הקובץ ופותח צ'אט של Claude עם הנחיה מדויקת. שם מצרפים את הקובץ (📎) ושולחים, ו-Claude מחזיר קובץ מתורגם להורדה. משתמש במנוי Claude שלך, בלי מפתח.",
-  builtin: 'מתרגם: התרגום המובנה של סימן. חינם, בלי הגדרה.',
-  claude: 'מתרגם: Claude שלך, עם המפתח שנשמר במכשיר הזה. אם אין בו קרדיט, התרגום נעשה בתרגום המובנה.',
+  builtin: 'מתרגם: התרגום המובנה של סימן, באמצעות Google Gemini. חינם, בלי הגדרה.',
   chat: "סימן מעתיק את הטקסט של הקובץ, אתם מדביקים אותו בצ'אט של Claude, ומעתיקים את התשובה בחזרה. התרגום נכנס לקובץ באותו עיצוב. משתמש במנוי Claude שלך, בלי מפתח."
 };
 function pickLang(app) {
   injectCss();
   return new Promise(res => {
-    let who = typeof window.trWho === 'function' ? window.trWho() : 'builtin'; if (who === 'gemini') who = 'builtin';
+    let who = 'builtin';
     const d = document.createElement('div'); d.className = 'otr-dlg'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-labelledby', 'otrT');
     d.innerHTML = `<div class="otr-box"><h3 id="otrT">תרגום הקובץ</h3><p>לאיזו שפה לתרגם? התרגום נכתב בתוך קובץ ה-${app} עצמו ושומר על העיצוב. הקובץ המתורגם נפתח בלשונית חדשה, והמקור לא משתנה.</p>
       <div class="otr-langs">${LANGS.map(([c, l]) => `<button type="button" data-l="${c}">${l}</button>`).join('')}</div>
@@ -307,18 +351,13 @@ function pickLang(app) {
       if (busy) return;
       const b = e.target.closest('[data-l]');
       if (b) {
+        // 6.10.20: "built-in" really is the built-in one, even where a personal Claude/Gemini key was chosen before
+        if (who === 'builtin' && typeof window.trWho === 'function' && window.trWho() !== 'builtin' && typeof window.trUse === 'function') await window.trUse('builtin');
         // 6.10.5: through the person's own Claude chat, the translation still comes back into the file
-        return fin({ l: b.dataset.l, chat: who === 'chat', file: who === 'file' });
+        return fin({ l: b.dataset.l, chat: who === 'chat' });
       }
       const w = e.target.closest('[data-w]');
-      if (w) {
-        const v = w.dataset.w;
-        if (v === 'chat' || v === 'file') { who = v; return show(); }
-        if (typeof window.trUse !== 'function') return;
-        busy = true; d.style.visibility = v === 'claude' && !window.trHasClaudeKey() ? 'hidden' : '';
-        const ok = await window.trUse(v); busy = false; d.style.visibility = '';
-        if (ok) who = v; show(); return;
-      }
+      if (w) { who = w.dataset.w; return show(); }
       if (e.target.closest('[data-del]')) { window.trDelClaudeKey(); who = 'builtin'; show(); note.textContent = 'המפתח של Claude הוסר מהמכשיר. ' + WHO_NOTE.builtin; return; }
       if (e.target === d || e.target.closest('[data-x]')) fin(null);
     };
@@ -389,7 +428,7 @@ function openClaude(where, q) {
 }
 const LANG_EN = { he: 'Hebrew', en: 'English', ru: 'Russian', ar: 'Arabic', fr: 'French', es: 'Spanish' };
 function chatHead(target, kind, no, all) {
-  const rules = typeof TR_RULES !== 'undefined' ? TR_RULES : [];
+  const rules = typeof trRules === 'function' ? trRules(target) : [];
   return [
     `Translate the numbered lines below into ${LANG_EN[target] || 'Hebrew'}.` + (all > 1 ? ` This is part ${no} of ${all} of the same document.` : ''),
     KIND_NAME[kind], ...rules,
@@ -512,14 +551,6 @@ async function open(kind) {
     // the file is copied as it is now; what is changed in the editor from here on stays in the original only
     const r = await A._test[e.build]();
     const src = r && r.bytes ? r.bytes : r;
-    // 6.10.19: the whole file to the person's Claude chat: a copy is downloaded (so it can be attached), the chat opens with the request
-    if (pick.file) {
-      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([src])); a.download = `${base}.${kind}`; document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-      if (typeof window.trChat === 'function') await window.trChat(target, e.app, base);
-      card.end(`נפתח צ'אט של Claude עם ההנחיה (היא גם הועתקה). צרפו שם את הקובץ ⁨${base}.${kind}⁩ שירד עכשיו (📎) ושלחו. Claude יחזיר קובץ מתורגם להורדה.`, 'done');
-      return;
-    }
     const res = await translateBytes(kind, src, target, m => card.set(m), () => card.stopped, viaChat ? chatVia(card, kind) : null);
     const name = `${base} - ${SUF[target]}.${kind}`;
     const fn = window[e.open];

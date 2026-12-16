@@ -1363,7 +1363,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.19">סימן</b><span class="ver">6.10.19</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.20">סימן</b><span class="ver">6.10.20</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -3223,7 +3223,11 @@ function parseNumbered(raw){
 }
 const TR_RULES=['Translate the way a professional human translator would: fluent, natural and faithful to the meaning and tone, never word by word.',
   'Keep names, numbers, dates, links and codes as they are, and keep terms consistent. Quotations from the Bible or prayers take their accepted translation.'];
-const TR_HEAD=intro=>[intro||'',...TR_RULES,
+// 6.10.20: Hebrew is written by the rules of Hebrew, for every translator (the built-in one, your own Claude and the chat)
+const TR_RULES_HE=['The Hebrew must read as if written by a native Israeli editor: modern standard Hebrew, correct grammar and gender/number agreement, no niqqud, no word-by-word calques.',
+  'Use Hebrew punctuation: gershayim (״) in acronyms (צה״ל, מ״מ), geresh (׳) in abbreviations and for months/letters as numbers, maqaf (־) where Hebrew joins words, Hebrew quotation marks. Units go after the number as in Hebrew (0.45 מ״מ). Latin-script names, models and codes stay in Latin letters inside the Hebrew sentence. Do not add direction control marks.'];
+const trRules=t=>t==='he'?[...TR_RULES,...TR_RULES_HE]:TR_RULES;
+const TR_HEAD=(intro,target)=>[intro||'',...trRules(target),
   'Translate each numbered line separately. Start every line of your answer with its [number] marker, exactly like the input, and return the same count of lines. Do not merge, split or skip lines.'].filter(Boolean).join('\n')+'\n';
 /* 6.10.2: when someone's own Claude cannot translate (no credit in the account, a wrong or missing key), the
    translation is not lost: it is done by the free built-in service, and a short note says why. */
@@ -3252,13 +3256,13 @@ async function trLines(items,target,o={}){
       tell();
       if(pt.length===1){
         // one piece on its own: no numbers to keep, just the translation
-        const r=await callTranslate([o.intro||'',...TR_RULES,'Return only the translation of this text:'].filter(Boolean).join('\n')+'\n'+items[pt[0]],target);
+        const r=await callTranslate([o.intro||'',...trRules(target),'Return only the translation of this text:'].filter(Boolean).join('\n')+'\n'+items[pt[0]],target);
         if(r.error)return r;
         const t=parseTr(r.raw).text.replace(BIDI_MARKS,'').replace(/^\s*[\[\]]\s*1\s*[\[\]]\s*/,'').trim();
         if(trGood(items[pt[0]],t,target))res[pt[0]]=t;
         continue;
       }
-      const r=await callTranslate(TR_HEAD(o.intro)+pt.map((i,k)=>`[${k+1}] ${items[i].replace(/\s*\n\s*/g,' ')}`).join('\n'),target);
+      const r=await callTranslate(TR_HEAD(o.intro,target)+pt.map((i,k)=>`[${k+1}] ${items[i].replace(/\s*\n\s*/g,' ')}`).join('\n'),target);
       if(r.error)return r;
       const got=parseNumbered(parseTr(r.raw).text);
       pt.forEach((i,k)=>{const t=got[k+1];if(t&&trGood(items[i],t,target))res[i]=t;});
@@ -4249,6 +4253,8 @@ window.trFilePrompt=(target,kind,name)=>{
     '1. Work on the file itself with code (the analysis / file tools). Do NOT retype, summarise or rebuild the document, and do not answer with the text in the chat.',
     `2. ${how}`,
     '3. Translate like a professional human translator: fluent and natural, faithful to the meaning and tone, never word by word, with the same terms throughout. Technical terms take their correct professional term. Keep names, brands, part and model numbers, numbers, units, dates, e-mail and web addresses exactly as they are.',
+    ...(rtl?[`   The translated text is fully right-to-left, and its font is ${target==='he'?'David where the original font is a serif font (Times, Georgia…), otherwise Arial':'Arial'} (set it on the runs, also for complex script).`]:[]),
+    ...(target==='he'?TR_RULES_HE.map(r=>'   '+r):[]),
     '4. Translate everything that is text, including small labels, table cells and captions. Leave text that is already in the target language.',
     `5. Before you give me the file, check it: it opens without errors, it has the same number of pages / slides / sheets and the same pictures, and no text in the original language is left (except names). Fix anything that fails.`,
     `6. Name it "${base?base+' - ':''}${(TR_LANG[target]||TR_LANG.he).suf}.${ext}". Answer with the download link and at most two lines.`].join('\n');
