@@ -31,6 +31,9 @@ function accents(get){
   const out=DEF_ACCENT.slice();const s=get('xl/theme/theme1.xml');const d=s&&xml(s);if(!d)return out;
   for(let i=1;i<=6;i++){const e=d.getElementsByTagNameNS(NA,'accent'+i)[0];if(!e)continue;const c=e.getElementsByTagNameNS(NA,'srgbClr')[0]||e.getElementsByTagNameNS(NA,'sysClr')[0];
     const v=c&&(c.getAttribute('val')&&c.localName==='srgbClr'?c.getAttribute('val'):c.getAttribute('lastClr'));if(v&&/^[0-9a-f]{6}$/i.test(v))out[i-1]=v.toUpperCase();}
+  // 6.10.19: the theme's dark and light colours (tx1/bg1): in a presentation they are often not black and white
+  for(const k of ['dk1','lt1']){const e=d.getElementsByTagNameNS(NA,k)[0];const c=e&&(e.getElementsByTagNameNS(NA,'srgbClr')[0]||e.getElementsByTagNameNS(NA,'sysClr')[0]);
+    const v=c&&(c.localName==='srgbClr'?c.getAttribute('val'):c.getAttribute('lastClr'));if(v&&/^[0-9a-f]{6}$/i.test(v))out[k]=v.toUpperCase();}
   return out;
 }
 const hx=h=>[0,2,4].map(i=>parseInt(h.slice(i,i+2),16));
@@ -44,7 +47,7 @@ function colorIn(el,acc){
   if(!el)return null;const sf=chs(el,NA,'solidFill')[0];if(!sf)return null;
   const c=chs(sf,NA)[0];if(!c)return null;let h=null;
   if(c.localName==='srgbClr')h=c.getAttribute('val');
-  else if(c.localName==='schemeClr'){const v=c.getAttribute('val');const m=/^accent(\d)$/.exec(v);h=m?acc[+m[1]-1]:v==='tx1'||v==='dk1'?'000000':v==='bg1'||v==='lt1'?'FFFFFF':null;}
+  else if(c.localName==='schemeClr'){const v=c.getAttribute('val');const m=/^accent(\d)$/.exec(v);h=m?acc[+m[1]-1]:v==='tx1'||v==='dk1'?(acc&&acc.dk1||'000000'):v==='bg1'||v==='lt1'?(acc&&acc.lt1||'FFFFFF'):null;}
   else if(c.localName==='sysClr')h=c.getAttribute('lastClr');
   if(!h||!/^[0-9a-f]{6}$/i.test(h))return null;   // 6.8: a colour is six hex digits, nothing else goes into the drawing
   const mod=chs(c,NA,'lumMod')[0],off=chs(c,NA,'lumOff')[0],sh=chs(c,NA,'shade')[0],ti=chs(c,NA,'tint')[0];
@@ -97,7 +100,7 @@ function parse(text,acc){
       const pts={};for(const dp of chs(s,NC,'dPt')){const i=+val(dp,'idx',-1);const c=colorIn(c1(dp,'spPr'),acc);if(i>=0&&c)pts[i]=c;}
       m.series.push({kind,idx,name,nameRef,color:color||null,cat:dataRef(c1(s,'cat')||c1(s,'xVal')),val:dataRef(c1(s,'val')||c1(s,'yVal')),
         labels:lbl?lbl.v:false,pct:lbl?lbl.p:false,catName:lbl?lbl.c:false,marker:kind==='line'||kind==='scatter'?(sym?sym!=='none':gMark):false,
-        smooth:on(s,'smooth',false),pts,dir:kind==='bar'?val(g,'barDir','col'):null});
+        smooth:on(s,'smooth',false),pts,dir:kind==='bar'?val(g,'barDir','col'):null,...lineLook(line)});
       k++;
     }
   }
@@ -115,8 +118,24 @@ function parse(text,acc){
   if(va){const sc=c1(va,'scaling');m.valHide=on(va,'delete',false);m.valPos=val(va,'axPos','l');m.grid=!!c1(va,'majorGridlines');m.valRev=val(sc,'orientation','minMax')==='maxMin';
     const mn=c1(sc,'min'),mx=c1(sc,'max');if(mn)m.min=+mn.getAttribute('val');if(mx)m.max=+mx.getAttribute('val');const nf=c1(va,'numFmt');m.valFmt=nf?nf.getAttribute('formatCode'):null;}
   else m.grid=m.type!=='pie'&&m.type!=='doughnut';
+  // 6.10.19: the chart's own look: background, text colour, the value axis title and a data table under the plot
+  m.bg=colorIn(c1(cs,'spPr'),acc);
+  // the text colour: the chart's own, else its title's, else the value axis's
+  const fgOf=el=>{const tp=el&&c1(el,'txPr'),dr=tp&&tp.getElementsByTagNameNS(NA,'defRPr')[0];return dr?colorIn(dr,acc):null;};
+  m.fg=fgOf(cs)||fgOf(t)||fgOf(va);
+  const vt=va&&c1(va,'title');m.valTitle=vt?richText(c1(c1(vt,'tx'),'rich')):'';
+  m.dTable=!!c1(pa,'dTable');
   return m;
 }
+// a line's dash, width (pt) and transparency, as PowerPoint and Excel draw it
+function lineLook(ln){
+  if(!ln)return{};const o={};const d=chs(ln,NA,'prstDash')[0];if(d&&d.getAttribute('val')!=='solid')o.dash=d.getAttribute('val');
+  if(ln.getAttribute('w'))o.lw=+ln.getAttribute('w')/12700;
+  const sf=chs(ln,NA,'solidFill')[0],c=sf&&chs(sf,NA)[0],a=c&&chs(c,NA,'alpha')[0];if(a)o.alpha=+a.getAttribute('val')/1e5;
+  return o;
+}
+const DASH={dash:'4 3',sysDash:'3 1',lgDash:'8 3',dashDot:'4 3 1 3',lgDashDot:'8 3 1 3',lgDashDotDot:'8 3 1 3 1 3',sysDot:'1 1',dot:'1 2',sysDashDot:'3 1 1 1',sysDashDotDot:'3 1 1 1 1 1'};
+const strokeOf=s=>{const w=Math.max(1,Math.min(6,(s.lw||1.7)*4/3));return` stroke-width="${w.toFixed(2)}"`+(s.dash&&DASH[s.dash]?` stroke-dasharray="${DASH[s.dash].split(' ').map(x=>(x*w).toFixed(1)).join(' ')}"`:'')+(s.alpha!=null&&s.alpha<1?` stroke-opacity="${s.alpha}"`:'');};
 
 /* the charts on one sheet: [{part, rid, anchor:{from,to} or {from, ext} or {pos, ext}, model}] plus the drawing they sit in */
 function readSheet(get,sheetPath,sheetXmlText,acc){
@@ -195,12 +214,13 @@ function nice(lo,hi,count){
   const step=(f<=1?1:f<=2?2:f<=2.5?2.5:f<=5?5:10)*mag;
   return{lo:Math.floor(lo/step+1e-9)*step,hi:Math.ceil(hi/step-1e-9)*step,step};
 }
-const T=(x,y,s,o={})=>`<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${o.fs||12}" fill="#${o.c||'595959'}"${o.a?` text-anchor="${o.a}"`:''}${o.b?' font-weight="bold"':''}${o.rot?` transform="rotate(${o.rot} ${x.toFixed(1)} ${y.toFixed(1)})"`:''}>${esc(s)}</text>`;
+let FG='595959'; // the chart's text colour (6.10.19), set by svg()
+const T=(x,y,s,o={})=>`<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${o.fs||12}" fill="#${o.c||FG}"${o.a?` text-anchor="${o.a}"`:''}${o.b?' font-weight="bold"':''}${o.rot?` transform="rotate(${o.rot} ${x.toFixed(1)} ${y.toFixed(1)})"`:''}>${esc(s)}</text>`;
 function svg(m,W,H,cells,opt={}){
-  D1904=!!opt.d1904;W=Math.max(60,W);H=Math.max(40,H);
+  D1904=!!opt.d1904;W=Math.max(60,W);H=Math.max(40,H);FG=m.fg||'595959';
   const S=data(m,cells);const pie=m.type==='pie'||m.type==='doughnut';
   let o=`<svg xmlns="http://www.w3.org/2000/svg" width="${opt.pxW||W}" height="${opt.pxH||H}" viewBox="0 0 ${W} ${H}" font-family="${FONT}" direction="ltr" style="direction:ltr">`;
-  o+=`<rect x="0.5" y="0.5" width="${W-1}" height="${H-1}" fill="#fff" stroke="#D9D9D9"/>`;
+  o+=m.bg?`<rect x="0" y="0" width="${W}" height="${H}" fill="#${m.bg}"/>`:`<rect x="0.5" y="0.5" width="${W-1}" height="${H-1}" fill="#fff" stroke="#D9D9D9"/>`;
   let top=8,bottom=H-8,left=10,right=W-10;
   if(m.title){const fs=Math.min(18.6,Math.max(11,H/14));o+=T(W/2,top+fs,m.title.length>80?m.title.slice(0,78)+'…':m.title,{fs,a:'middle'});top+=fs+12;}
   // legend
@@ -261,13 +281,20 @@ function axesSvg(m,S,L,Tp,R,B){
   const vf=v=>pct?Math.round(v)+'%':fmtNum(v,m.valFmt);
   // room for the labels
   const vw=m.valHide?0:Math.max(...ticks.map(t=>tw(vf(t),fsA)))+8;
+  let pre='';
+  // 6.10.19: the value axis title, turned on its side at the left
+  if(m.valTitle&&!horiz){pre+=T(L+fsA,(Tp+B)/2,m.valTitle,{fs:fsA+1,a:'middle',rot:-90});L+=fsA+10;}
   let x0=L,x1=R,y0=Tp+4,y1=B;
   const catW0=Math.max(...cats.map(c=>tw(c,fsA)));
+  // 6.10.19: a data table under the plot (categories, then one row of values per series) instead of the labels
+  const dt=m.dTable&&!horiz&&S.length,rh=fsA+7;
   if(!horiz){
     if(!m.valHide){if(m.valPos==='r')x1-=vw;else x0+=vw;}
+    if(dt)x0=Math.max(x0,L+Math.max(...S.map(s=>tw(s.name||'',fsA)))+26);
     const cw=(x1-x0)/Math.max(1,n);
     let rot=0,step=1,ch=m.catHide?0:fsA+8;
-    if(!m.catHide&&catW0>cw-4){rot=-45;ch=Math.min((y1-y0)*.4,catW0*.72+fsA);step=Math.max(1,Math.ceil((fsA*1.25)/cw));}
+    if(dt)ch=(S.length+1)*rh;
+    else if(!m.catHide&&catW0>cw-4){rot=-45;ch=Math.min((y1-y0)*.4,catW0*.72+fsA);step=Math.max(1,Math.ceil((fsA*1.25)/cw));}
     y1-=ch;
     var cat={cw,rot,step};
   }else{
@@ -276,7 +303,7 @@ function axesSvg(m,S,L,Tp,R,B){
     if(!m.valHide)y1-=fsA+8;
     var cat={ch,step:Math.max(1,Math.ceil((fsA+2)/ch))};
   }
-  let o='';
+  let o=pre;
   const vpos=v=>horiz?x0+(v-sc.lo)/(sc.hi-sc.lo||1)*(x1-x0):y1-(v-sc.lo)/(sc.hi-sc.lo||1)*(y1-y0);
   // grid and value labels
   for(const t of ticks){const p=vpos(t);
@@ -287,7 +314,19 @@ function axesSvg(m,S,L,Tp,R,B){
   // category positions: horizontal charts run bottom-up like in Excel; a reversed axis turns them around
   const ci=i=>horiz?(m.catRev?i:n-1-i):(m.catRev?n-1-i:i);
   const cpos=i=>horiz?y0+(ci(i)+.5)*cat.ch:x0+(ci(i)+.5)*cat.cw;
-  if(!m.catHide)for(let i=0;i<n;i+=cat.step){const c=cats[i]??'';
+  if(dt){
+    const ln=(a,b,c,d)=>`<line x1="${a.toFixed(1)}" y1="${b.toFixed(1)}" x2="${c.toFixed(1)}" y2="${d.toFixed(1)}" stroke="#${FG}" stroke-opacity=".55"/>`;
+    const fit=t=>Math.min(fsA,Math.max(6,(cat.cw-3)/Math.max(1,tw(t,1))));
+    const yb=y1+(S.length+1)*rh;
+    for(let i=0;i<n;i++){const c=cats[i]??'';o+=T(cpos(i),y1+rh-4,c,{fs:fit(c),a:'middle'});}
+    S.forEach((s,k)=>{const y=y1+(k+2)*rh-4;
+      o+=`<line x1="${L+2}" y1="${(y-4).toFixed(1)}" x2="${L+16}" y2="${(y-4).toFixed(1)}" stroke="#${s.color}"${strokeOf({...s,lw:Math.min(s.lw||2,2)})}/>`+T(L+20,y,s.name||'',{fs:fsA});
+      s.vals.forEach((v,i)=>{if(v!=null){const t=fmtNum(v,m.valFmt);o+=T(cpos(i),y,t,{fs:fit(t),a:'middle'});}});});
+    for(let r=0;r<=S.length+1;r++)o+=ln(r?L:x0,y1+r*rh,x1,y1+r*rh);
+    for(let i=0;i<=n;i++)o+=ln(x0+i*cat.cw,y1,x0+i*cat.cw,yb);
+    o+=ln(L,y1+rh,L,yb);
+  }
+  else if(!m.catHide)for(let i=0;i<n;i+=cat.step){const c=cats[i]??'';
     if(horiz)o+=m.valPos==='r'||m.catRev?T(x1+5,cpos(i)+4,c,{fs:fsA}):T(x0-5,cpos(i)+4,c,{fs:fsA,a:'end'});
     else o+=cat.rot?T(cpos(i)+3,y1+8,c,{fs:fsA,a:'end',rot:cat.rot}):T(cpos(i),y1+fsA+4,c,{fs:fsA,a:'middle'});}
   // bars
@@ -319,8 +358,8 @@ function axesSvg(m,S,L,Tp,R,B){
     let d='',pen=false;const pts=[];
     for(let i=0;i<n;i++){let v=s.vals[i];if(v==null){pen=false;continue;}if(stacked){v+=lineBase[i];lineBase[i]=v;}
       const x=cpos(i),y=vpos(Math.max(sc.lo,Math.min(sc.hi,v)));d+=(pen?' L':' M')+x.toFixed(1)+' '+y.toFixed(1);pen=true;pts.push([x,y,s.vals[i]]);}
-    if(s.kind!=='scatter'||s.marker===false||true)o+=d?`<path d="${d.trim()}" fill="none" stroke="#${s.color}" stroke-width="2.25" stroke-linejoin="round" stroke-linecap="round"/>`:'';
-    if(s.marker)for(const p of pts)o+=`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3" fill="#${s.color}" stroke="#fff" stroke-width=".8"/>`;
+    if(s.kind!=='scatter'||s.marker===false||true)o+=d?`<path d="${d.trim()}" fill="none" stroke="#${s.color}"${strokeOf(s)} stroke-linejoin="round" stroke-linecap="round"/>`:'';
+    if(s.marker)for(const p of pts)o+=`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="3" fill="#${s.color}"${s.alpha!=null&&s.alpha<1?` fill-opacity="${s.alpha}"`:''} stroke="#fff" stroke-width=".8"/>`;
     if(s.labels)for(const p of pts)lbls.push(T(p[0],p[1]-6,fmtNum(p[2],m.valFmt),{fs:10,a:'middle',c:'404040'}));
   }
   return o+lbls.join('');

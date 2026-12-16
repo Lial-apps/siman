@@ -1363,7 +1363,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.18">סימן</b><span class="ver">6.10.18</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.19">סימן</b><span class="ver">6.10.19</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -4232,16 +4232,38 @@ window.trDelClaudeKey=()=>{
   ST=loadST();trByLine();
 };
 // opens a new claude.ai chat with a ready request (also copied); the person attaches the file there and it runs on their own subscription
-window.trChat=async(target,kind)=>{
-  const t=(TR_LANG[target]||TR_LANG.he).n;
-  const prompt=`Translate the attached document into ${t}, at the level of a professional human translator: fluent, natural, faithful to the meaning and tone, with consistent terminology.
-Then give me the translated document as a ${kind} file that looks exactly like the original: the same logo and pictures, colors, fonts, sizes, layout, tables, headers and footers, the same number of pages. Only the text changes${trRtl(target)?' (right-to-left)':''}. Keep names, numbers, dates, phone numbers and addresses exact.`;
+/* 6.10.19: the request for a file attached in Claude's chat. Claude is told to change only the text inside the
+   file itself (with code, part by part), never to rebuild the document, so the design stays; and to check the result. */
+window.trFilePrompt=(target,kind,name)=>{
+  const t=(TR_LANG[target]||TR_LANG.he).n,rtl=trRtl(target),ext={Word:'docx',Excel:'xlsx',PowerPoint:'pptx',PDF:'pdf'}[kind]||'';
+  const base=String(name||'').replace(/\.[a-z0-9]+$/i,'');
+  const how={
+    Word:`Open the .docx as a ZIP and change only the text inside <w:t> elements, in word/document.xml and also in every header, footer, footnote, endnote, comment and text box part. Keep every <w:r> run and its <w:rPr> formatting: put each paragraph's translation into its runs so that bold, italic or coloured words stay formatted on the matching translated words. Do not touch fields (w:instrText), hyperlinks targets, bookmarks, numbering, styles, section settings, images or tables.${rtl?' For each translated paragraph add <w:bidi/> to <w:pPr> and <w:rtl/> to the <w:rPr> of its runs; mirror left/right alignment (jc) where the original was left-aligned.':' Where the original paragraph was right-to-left, remove its <w:bidi/> and <w:rtl/> and mirror its alignment.'}`,
+    PowerPoint:`Open the .pptx as a ZIP and change only the text inside <a:t> elements: in every ppt/slides/slideN.xml, the speaker notes (ppt/notesSlides), SmartArt (ppt/diagrams/data*.xml and drawing*.xml) and charts (titles and axis titles in ppt/charts/chart*.xml). Keep every <a:r> run and its <a:rPr>. Do not move, resize or restyle any shape, picture, table, chart or slide; do not change the slide layouts, masters or theme. A translation that is longer than the original must still fit its box: if needed, lower that box's font size a little (sz on its runs) rather than letting the text overflow.${rtl?' For each translated paragraph set rtl="1" on <a:pPr>, and turn algn="l" into algn="r".':' Where a paragraph was right-to-left, remove rtl="1" and turn algn="r" into algn="l".'}`,
+    Excel:`Open the .xlsx as a ZIP and change only the text of cells that hold words: the strings in xl/sharedStrings.xml and inline strings (<is><t>) in the sheets, plus chart titles and axis titles in xl/charts. Never change formulas (<f>), numbers, dates, cell references, sheet names, defined names, number formats, styles, column widths, merged cells, charts' data or pivot tables.${rtl?' Set rightToLeft="1" on each <sheetView> so the sheets read right-to-left.':''}`,
+    PDF:`Make a new PDF with exactly the same pages, size, pictures, colours, tables and positions, where every piece of text is replaced in place by its translation in a similar font, size and colour. If a translation is longer, make that piece's font a little smaller so it fits where the original was.${rtl?' Hebrew/Arabic text must be shaped and ordered right-to-left correctly, with a font that has those letters.':''}`
+  }[kind]||'Keep the file type and change only its text.';
+  return [`Translate the attached file${base?` "${base}"`:''} into ${t}, and give it back to me as a downloadable ${kind} file (.${ext}) that looks exactly like the original. Only the language of the text changes.`,
+    '',
+    'How:',
+    '1. Work on the file itself with code (the analysis / file tools). Do NOT retype, summarise or rebuild the document, and do not answer with the text in the chat.',
+    `2. ${how}`,
+    '3. Translate like a professional human translator: fluent and natural, faithful to the meaning and tone, never word by word, with the same terms throughout. Technical terms take their correct professional term. Keep names, brands, part and model numbers, numbers, units, dates, e-mail and web addresses exactly as they are.',
+    '4. Translate everything that is text, including small labels, table cells and captions. Leave text that is already in the target language.',
+    `5. Before you give me the file, check it: it opens without errors, it has the same number of pages / slides / sheets and the same pictures, and no text in the original language is left (except names). Fix anything that fails.`,
+    `6. Name it "${base?base+' - ':''}${(TR_LANG[target]||TR_LANG.he).suf}.${ext}". Answer with the download link and at most two lines.`].join('\n');
+};
+// opens a new Claude chat with this request already written in it (and copied); the person attaches the file there.
+// It runs on their own subscription. 6.10.19: in the Claude app or the browser, like the chat bridge (office-translate.js)
+window.trChat=async(target,kind,name)=>{
+  const prompt=window.trFilePrompt(target,kind,name);
   try{await navigator.clipboard.writeText(prompt);}catch(_){}
-  window.open('https://claude.ai/new?q='+encodeURIComponent(prompt),'_blank','noopener');
+  if(window.OFFICE_TR&&OFFICE_TR.openClaude)OFFICE_TR.openClaude(prompt);
+  else window.open('https://claude.ai/new?q='+encodeURIComponent(prompt),'_blank','noopener');
 };
 $('tpChat').onclick=async()=>{
   const kind=S.office?({docx:'Word',xlsx:'Excel',pptx:'PowerPoint'}[S.office.kind]||'Word'):'PDF';
-  await window.trChat(TR.target,kind);
+  await window.trChat(TR.target,kind,S.name);
   status(`נפתח צ'אט חדש ב-Claude עם ההנחיה (היא גם הועתקה). שם מצרפים את הקובץ "${S.name}" (📎) ושולחים. זה משתמש במנוי Claude שלך, בלי מפתח.`);
 };
 $('tpSettingsBtn').onclick=()=>openTrSettings($('tpSettings').classList.contains('hidden'));
@@ -4887,8 +4909,8 @@ const loadEditLibs=k=>editLibs[k]||(editLibs[k]=(async()=>{
   if(!window.html2canvas)await loadScript('html2canvas.min.js');
   if(k==='docx'&&!window.docx)await loadScript('docx-preview.min.js');
   if(k==='xlsx'&&!window.XLSX)await loadScript('xlsx.mini.min.js');
-  if(k==='xlsx'&&!window.XL_CHARTS)await loadScript('xl-charts.js?v=6.5.0');
-  if(k==='pptx'){if(!window.PptxGenJS)await loadScript('pptxgen.min.js');if(!window.XL_CHARTS)await loadScript('xl-charts.js?v=6.5.0');if(!window.PPTX_EDITOR)await loadScript('ppt-editor.js');} // 6.10.18: charts in slides
+  if(k==='xlsx'&&!window.XL_CHARTS)await loadScript('xl-charts.js?v=6.10.19');
+  if(k==='pptx'){if(!window.PptxGenJS)await loadScript('pptxgen.min.js');if(!window.XL_CHARTS)await loadScript('xl-charts.js?v=6.10.19');if(!window.PPTX_EDITOR)await loadScript('ppt-editor.js');} // 6.10.18: charts in slides
   if(!window.OFFICE_EDIT)await loadScript('office-edit.js');
 })().catch(e=>{editLibs[k]=null;throw e;}));
 const OF_LABEL={docx:'Word',xlsx:'Excel',pptx:'PowerPoint'};

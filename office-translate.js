@@ -239,7 +239,7 @@ const CSS = `
 .otr-langs button{font:inherit;font-size:14.5px;padding:10px 6px;border:1px solid #CBD3DF;border-radius:10px;background:#F6F8FB;color:#1B1C1F;cursor:pointer}
 .otr-langs button:hover,.otr-langs button:focus-visible{border-color:#E0A100;background:#FFF6D6;outline:none}
 .otr-whoT{font-size:13px;font-weight:600;color:#5A6273;margin:0 0 6px}
-.otr-who{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:6px}
+.otr-who{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-bottom:6px}
 .otr-who button{font:inherit;font-size:13px;padding:7px 4px;border:1px solid #CBD3DF;border-radius:8px;background:#fff;color:#1B1C1F;cursor:pointer;line-height:1.25}
 .otr-who button[aria-pressed="true"]{border-color:#E0A100;background:#FFF6D6;font-weight:600}
 .otr-who button:focus-visible{outline:2px solid #E0A100;outline-offset:1px}
@@ -274,8 +274,10 @@ const CSS = `
 function injectCss() { if (document.getElementById('otrCss')) return; const s = document.createElement('style'); s.id = 'otrCss'; s.textContent = CSS; document.head.append(s); }
 // 6.10.3: the window also says who translates and lets the person choose: the free built-in translation,
 // their own Claude (API key), or a ready request in their own Claude chat (subscription, no key)
-const WHO = [['builtin', 'מובנה · חינם'], ['claude', 'Claude שלי (מפתח)'], ['chat', "בצ'אט של Claude"]];
+// 6.10.19: and the file itself, attached in a Claude chat with an exact request (window.trFilePrompt, index.html)
+const WHO = [['builtin', 'מובנה · חינם'], ['claude', 'Claude שלי (מפתח)'], ['chat', "בצ'אט של Claude"], ['file', "קובץ לצ'אט של Claude"]];
 const WHO_NOTE = {
+  file: "סימן שומר עותק של הקובץ ופותח צ'אט של Claude עם הנחיה מדויקת. שם מצרפים את הקובץ (📎) ושולחים, ו-Claude מחזיר קובץ מתורגם להורדה. משתמש במנוי Claude שלך, בלי מפתח.",
   builtin: 'מתרגם: התרגום המובנה של סימן. חינם, בלי הגדרה.',
   claude: 'מתרגם: Claude שלך, עם המפתח שנשמר במכשיר הזה. אם אין בו קרדיט, התרגום נעשה בתרגום המובנה.',
   chat: "סימן מעתיק את הטקסט של הקובץ, אתם מדביקים אותו בצ'אט של Claude, ומעתיקים את התשובה בחזרה. התרגום נכנס לקובץ באותו עיצוב. משתמש במנוי Claude שלך, בלי מפתח."
@@ -306,12 +308,12 @@ function pickLang(app) {
       const b = e.target.closest('[data-l]');
       if (b) {
         // 6.10.5: through the person's own Claude chat, the translation still comes back into the file
-        return fin(who === 'chat' ? { l: b.dataset.l, chat: true } : { l: b.dataset.l });
+        return fin({ l: b.dataset.l, chat: who === 'chat', file: who === 'file' });
       }
       const w = e.target.closest('[data-w]');
       if (w) {
         const v = w.dataset.w;
-        if (v === 'chat') { who = 'chat'; return show(); }
+        if (v === 'chat' || v === 'file') { who = v; return show(); }
         if (typeof window.trUse !== 'function') return;
         busy = true; d.style.visibility = v === 'claude' && !window.trHasClaudeKey() ? 'hidden' : '';
         const ok = await window.trUse(v); busy = false; d.style.visibility = '';
@@ -510,6 +512,14 @@ async function open(kind) {
     // the file is copied as it is now; what is changed in the editor from here on stays in the original only
     const r = await A._test[e.build]();
     const src = r && r.bytes ? r.bytes : r;
+    // 6.10.19: the whole file to the person's Claude chat: a copy is downloaded (so it can be attached), the chat opens with the request
+    if (pick.file) {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([src])); a.download = `${base}.${kind}`; document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      if (typeof window.trChat === 'function') await window.trChat(target, e.app, base);
+      card.end(`נפתח צ'אט של Claude עם ההנחיה (היא גם הועתקה). צרפו שם את הקובץ ⁨${base}.${kind}⁩ שירד עכשיו (📎) ושלחו. Claude יחזיר קובץ מתורגם להורדה.`, 'done');
+      return;
+    }
     const res = await translateBytes(kind, src, target, m => card.set(m), () => card.stopped, viaChat ? chatVia(card, kind) : null);
     const name = `${base} - ${SUF[target]}.${kind}`;
     const fn = window[e.open];
@@ -541,5 +551,6 @@ new MutationObserver(ms => {
   for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) { const k = Object.keys(ED).find(x => ED[x].id === n.id); if (k) setTimeout(() => addButton(k, n), 0); }
 }).observe(document.body, { childList: true });
 for (const k of Object.keys(ED)) { const r = document.getElementById(ED[k].id); if (r) addButton(k, r); }
-window.OFFICE_TR = { open, translateBytes, _units: units };
+// openClaude: for the translation panel (index.html), a Claude chat with a ready request, where this device opens it
+window.OFFICE_TR = { open, translateBytes, _units: units, openClaude: q => openClaude(openWhere() || 'web', q) };
 })();
