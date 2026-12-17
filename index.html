@@ -1363,7 +1363,7 @@ body:has(#wed) .busy,body:has(#xed) .busy,body:has(#ped) .busy{z-index:1000}body
 </dialog>
 
 <header class="bar">
-  <div class="brand"><b title="גרסה 6.10.20">סימן</b><span class="ver">6.10.20</span><span class="fname" id="fname"></span></div>
+  <div class="brand"><b title="גרסה 6.10.21">סימן</b><span class="ver">6.10.21</span><span class="fname" id="fname"></span></div>
 
   <nav class="tools" id="tools" aria-label="כלים">
     <button class="tool" data-tool="select" aria-pressed="true" title="בחירה וגלילה (V)">
@@ -2114,16 +2114,41 @@ async function pageBlocks(P){
   if(P.blocks)return P.blocks;
   const lines=await pageLines(P);if(!lines)return null;
   const B=[];
+  const pw=(P.page.view[2]-P.page.view[0])||600;
+  const joins=(b,L)=>{
+    if(L.dir!==b.dir||listStart(L.text)||Math.abs(L.size-b.size)>b.size*.18||L.ocrBreak)return false;
+    const gap=b.lastBase-L.base,ov=Math.min(b.x1,L.x1)-Math.max(b.x0,L.x0);
+    const lhOk=b.lines.length<2?(gap>=b.size*.9&&gap<=b.size*1.9):Math.abs(gap-b.lh)<=b.size*.3;
+    const prev=b.lines[b.lines.length-1],pW=prev.x1-prev.x0,lW=L.x1-L.x0,bW=b.x1-b.x0;
+    const prevFull=pW>=Math.max(pW,lW)*.85&&pW>=bW*.9; // the previous line reached the edge, so this one is its continuation
+    if(!lhOk||ov<=Math.min(bW,lW)*.5)return false;
+    // 6.10.21: a line in another font (a title's light second line, a bold heading) starts its own piece, unless
+    // it plainly goes on with the sentence (a small letter)
+    const goesOn=/^\s*[a-zà-ÿа-я(]/.test(L.text);
+    if(L.font!==prev.font&&!goesOn)return false;
+    if(bW>=pw*.3)return prevFull;
+    // 6.10.21: a narrow column (a newsletter's three columns, a side box) with a ragged edge joins too, when the
+    // sentence plainly goes on: the line above ends without a full stop, or this one starts with a small letter.
+    // Before, every line of a narrow column was translated alone ("Learnings and" → "לקחים ו")
+    return goesOn||!/[.:!?…"”)]\s*$/.test(prev.text);
+  };
+  // 6.10.21: a bullet drawn as a shape (not a letter) just left of a line starts a new list item
+  let rc=null;
+  const bulletAt=L=>{
+    const[ax,ay]=rc.vp.convertToViewportPoint(L.x0-14,L.base+L.size*.75),[bx,by]=rc.vp.convertToViewportPoint(L.x0-2,L.base-L.size*.1);
+    const X0=Math.max(0,Math.round(Math.min(ax,bx))),X1=Math.min(rc.w-1,Math.round(Math.max(ax,bx))),Y0=Math.max(0,Math.round(Math.min(ay,by))),Y1=Math.round(Math.max(ay,by));
+    if(X1<=X0||Y1<=Y0||Y1*rc.w*4>=rc.data.length)return false;
+    const d=rc.data,px=(x,y)=>(y*rc.w+x)*4,r=px(X0,Y0);let n=0;
+    for(let y=Y0;y<=Y1;y++)for(let x=X0;x<=X1;x++){const i=px(x,y);if(Math.abs(d[i]-d[r])+Math.abs(d[i+1]-d[r+1])+Math.abs(d[i+2]-d[r+2])>120)n++;}
+    return n>=3&&n<(X1-X0+1)*(Y1-Y0+1)*.6;
+  };
   for(const L of lines){
-    const b=B[B.length-1];let join=false;
-    if(b&&L.dir===b.dir&&!listStart(L.text)&&Math.abs(L.size-b.size)<=b.size*.18&&!L.ocrBreak){
-      const gap=b.lastBase-L.base,ov=Math.min(b.x1,L.x1)-Math.max(b.x0,L.x0);
-      const lhOk=b.lines.length<2?(gap>=b.size*.9&&gap<=b.size*1.9):Math.abs(gap-b.lh)<=b.size*.3;
-      const pw=(P.page.view[2]-P.page.view[0])||600;
-      const prev=b.lines[b.lines.length-1],pW=prev.x1-prev.x0,lW=L.x1-L.x0,bW=b.x1-b.x0;
-      const prevFull=pW>=Math.max(pW,lW)*.85&&pW>=bW*.9; // the previous line reached the edge, so this one is its continuation
-      join=lhOk&&prevFull&&ov>Math.min(bW,lW)*.5&&bW>=pw*.3;
-    }
+    // 6.10.21: in a page of columns the lines of the columns come in turns, row by row: the piece this line goes
+    // on is looked for among the last ones, not only the one just before
+    let b=null;
+    for(let k=B.length-1;k>=0&&k>=B.length-12;k--){const c=B[k];if(c.lastBase-L.base>c.size*2.2)continue;if(joins(c,L)){b=c;break;}}
+    if(b&&!/^\s*[a-zà-ÿа-я(]/.test(L.text)){try{rc=rc||await ruleMap(P);if(bulletAt(L))b=null;}catch(_){}}
+    const join=!!b;
     if(join){b.lines.push(L);if(b.lines.length===2)b.lh=b.lastBase-L.base;b.lastBase=L.base;b.x0=Math.min(b.x0,L.x0);b.x1=Math.max(b.x1,L.x1);b.y0=Math.min(b.y0,L.y0);}
     else B.push({lines:[L],dir:L.dir,size:L.size,lh:L.size*1.25,lastBase:L.base,base:L.base,x0:L.x0,x1:L.x1,y0:L.y0,y1:L.y1,font:L.font});
   }
@@ -2137,6 +2162,7 @@ async function pageBlocks(P){
     else if(n>1&&b.lines.every(l=>Math.abs((l.x0+l.x1)/2-(b.x0+b.x1)/2)<tol))b.align='center';
     else b.align=b.dir==='R'?'right':'left';
   }
+  P.rc=null; // the page picture is let go (~9 MB a page)
   return P.blocks=B;
 }
 // on-screen first baseline: line box top + half leading + ascent (≈0.9em, descent ≈0.25em)
@@ -2194,14 +2220,24 @@ async function hoverLine(P,e){
   const[l,t]=toCss(P,B.x0,B.y1),[r,b]=toCss(P,B.x1,B.y0);
   Object.assign(P.hov.style,{left:Math.min(l,r)-2+'px',top:Math.min(t,b)-1+'px',width:Math.abs(r-l)+4+'px',height:Math.abs(b-t)+2+'px'});
 }
-function sampleColors(P,L){
+// 6.10.21: rm (the page drawn for the translation, roomMap) gives the colors of every page; the screen's canvas
+// only of a page that is drawn at the current zoom, so a page further down got black text
+function sampleColors(P,L,rm){
+  let d,W,H;
+  if(rm){
+    const[l,t]=rm.vp.convertToViewportPoint(L.x0,L.y1),[r,b]=rm.vp.convertToViewportPoint(L.x1,L.y0);
+    const X=Math.max(0,Math.floor(Math.min(l,r))-4),Y=Math.max(0,Math.floor(Math.min(t,b))-4);
+    W=Math.min(rm.w-X,Math.ceil(Math.abs(r-l))+8);H=Math.min(rm.h-Y,Math.ceil(Math.abs(b-t))+8);
+    if(W<2||H<2)return{bg:'#ffffff',fg:'#000000'};
+    d=new Uint8ClampedArray(W*H*4);for(let y=0;y<H;y++)d.set(rm.data.subarray(((Y+y)*rm.w+X)*4,((Y+y)*rm.w+X+W)*4),y*W*4);
+  }else{
   const c=P.canvas;const k=c.width/P.vp.width;
   if(!c.width||P.renderedAt!==S.zoom)return{bg:'#ffffff',fg:'#000000'};
   const[l,t]=toCss(P,L.x0,L.y1),[r,b]=toCss(P,L.x1,L.y0);
   const X=Math.max(0,Math.floor(Math.min(l,r)*k)-4),Y=Math.max(0,Math.floor(Math.min(t,b)*k)-4);
-  const W=Math.min(c.width-X,Math.ceil(Math.abs(r-l)*k)+8),H=Math.min(c.height-Y,Math.ceil(Math.abs(b-t)*k)+8);
+  W=Math.min(c.width-X,Math.ceil(Math.abs(r-l)*k)+8);H=Math.min(c.height-Y,Math.ceil(Math.abs(b-t)*k)+8);
   if(W<2||H<2)return{bg:'#ffffff',fg:'#000000'};
-  const d=c.getContext('2d').getImageData(X,Y,W,H).data;
+  d=c.getContext('2d').getImageData(X,Y,W,H).data;}
   const count=new Map();const px=(x,y)=>{const i=(y*W+x)*4;return[d[i],d[i+1],d[i+2]];};
   for(let x=0;x<W;x++)for(const y of[0,1,H-2,H-1]){const p=px(x,y),q=p.map(v=>v>>3<<3).join();count.set(q,(count.get(q)||0)+1);}
   for(let y=0;y<H;y++)for(const x of[0,1,W-2,W-1]){const p=px(x,y),q=p.map(v=>v>>3<<3).join();count.set(q,(count.get(q)||0)+1);}
@@ -3058,8 +3094,9 @@ async function pageLines(P){
   for(const G of groups){
     const its=G.items.slice().sort((a,b)=>a.x-b.x);const row=[];let cur=[its[0]],end=its[0].x+its[0].w;
     for(let k=1;k<its.length;k++){const it=its[k];const h=Math.max(it.h,cur[cur.length-1].h);
-      const g=it.x-end;
-      if(g>Math.max(h*1.6,8)||(g>h*.15&&ruleBetween(rc||(rc=await ruleMap(P)),end,it.x,G.y-h*.15,G.y+h*.75))){row.push({y:G.y,h:G.h,items:cur});cur=[it];end=it.x+it.w;}else{cur.push(it);end=Math.max(end,it.x+it.w);}}
+      const g=it.x-end,lh=cur[cur.length-1].h;
+      // 6.10.21: a real gap between a big word and a small one ("News   December 2026") makes two pieces, each in its own size
+      if(g>Math.max(h*1.6,8)||(g>h*.5&&Math.max(it.h,lh)>Math.min(it.h,lh)*1.4)||(g>h*.15&&ruleBetween(rc||(rc=await ruleMap(P)),end,it.x,G.y-h*.15,G.y+h*.75))){row.push({y:G.y,h:G.h,items:cur});cur=[it];end=it.x+it.w;}else{cur.push(it);end=Math.max(end,it.x+it.w);}}
     row.push({y:G.y,h:G.h,items:cur});
     if(row.length>1&&paraDir(G.items.map(i=>i.s).join(''),'R')==='R')row.reverse(); // a Hebrew row reads right to left
     segs.push(...row);
@@ -3673,7 +3710,9 @@ function layoutTr(a,u,room,target,lim){
   const centered=u.align==='center'||(n0===1&&(narrow?Math.abs(cx-(room.L+room.R)/2)<cw*.06&&u.x0-room.L>2&&room.R-u.x1>2:Math.abs(cx-(lim.x0+lim.x1)/2)<area*.03&&(u.x1-u.x0)<area*.8));
   let x0,x1,align,asPara=false;
   if(centered){const h=Math.max((u.x1-u.x0)/2,Math.min(need/2,cx-room.L,room.R-cx));x0=cx-h;x1=cx+h;align='center';}
-  else if(n0>1){x0=room.L;x1=room.R;align=u.align==='justify'?'justify':start;asPara=true;}      // a paragraph: its full width, in the new language's direction
+  // a paragraph: its own column's width, in the new language's direction. 6.10.21: no longer widened into the
+  // "empty" space beside it, which was often the white of a drawing or photo next to the column; it grows down/up only
+  else if(n0>1){x0=u.x0;x1=u.x1;align=u.align==='justify'?'justify':start;asPara=true;}
   else if(narrow){x0=room.L;x1=room.R;align=start;}                                               // inside a cell: the new language's side of the cell
   else if(u.align==='left'||(u.align!=='right'&&u.dir==='L')){x0=u.x0;x1=Math.max(u.x1,Math.min(room.R,u.x0+need));align='left';}   // a line in open space keeps its place
   else{x1=u.x1;x0=Math.min(u.x0,Math.max(room.L,u.x1-need));align='right';}
@@ -3750,7 +3789,7 @@ async function translateInPlace(){
           else if(b.x1<=u.x0)room.L=Math.max(room.L,b.x1+2);else if(b.x0>=u.x1)room.R=Math.min(room.R,b.x0-2);}
           room.top=Math.max(room.top,u.lines[0].y1);room.bottom=Math.min(room.bottom,u.y0);room.L=Math.min(room.L,u.x0);room.R=Math.max(room.R,u.x1);return room;};
         for(const{u,t}of list){
-          const{bg,fg}=sampleColors(P,u);const fn=fontNameOf(P,u.font);
+          const{bg,fg}=sampleColors(P,u,rm);const fn=fontNameOf(P,u.font);
           const a={id:S.nextId++,type:'edit',page:i,rects:u.lines.map(l=>[l.x0,l.y0,l.x1,l.y1]),x0:u.x0,x1:u.x1,base:u.base,size:Math.round(u.size*10)/10,lh:u.lh,
             dir:paraDir(t,trRtl(target)?'R':'L'),align:u.align,font:(TR_LANG[target]&&TR_LANG[target].font)||(P.ocr?'heebo':guessFont(fn.name)),bold:fn.bold||/bold|black|heavy|semibold/i.test(fn.name)||u.lines.some(l=>l.bold),color:fg,bg,text:t,orig:u.text,dx:0,dy:0,tr:true};
           if(rm)layoutTr(a,u,clampRoom(roomFor(rm,u,bg,lim),u),target,lim);else fitEdit(a);
