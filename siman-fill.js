@@ -419,8 +419,29 @@ async function detectPage(P, widgets) {
     // (6.9.8: a check box drawn by a symbol font is a "letter" of the file; only real words mean the box is taken)
     const wordBox = (x0, y0, x1, y1) => items.some(t => !t.blank && /[A-Za-z0-9֐-׿؀-ۿЀ-ӿ]/.test(t.s) && t.x0 < x1 - 2 && t.x1 > x0 + 2 && t.y0 < y1 - 1 && t.y1 > y0 + 1);
     const textBox = (x0, y0, x1, y1) => items.some(t => !t.blank && t.x0 < x1 - 2 && t.x1 > x0 + 2 && t.y0 < y1 - 1 && t.y1 > y0 + 1);
+    /* 6.10.22: a row of small boxes, one letter or digit in each ("מס' תיק", "ח.פ / ע.מ / ת"ז"): one place to fill,
+       and every character goes into its own box (combWrite). Before, each box was too small to be a place at all */
+    const combsOf = (pcs, ln) => {
+      const used = new Set(), small = pc => pc.cell && pc.x1 - pc.x0 >= I.W * .008 && pc.x1 - pc.x0 < I.W * .05;
+      for (let i = 0; i < pcs.length;) {
+        if (!small(pcs[i])) { i++; continue; }
+        const w0 = pcs[i].x1 - pcs[i].x0; let j = i + 1;
+        while (j < pcs.length && small(pcs[j]) && pcs[j].x0 - pcs[j - 1].x1 <= 3 && Math.abs(pcs[j].x1 - pcs[j].x0 - w0) <= w0 * .3) j++;
+        const run = pcs.slice(i, j); i = j;
+        if (run.length < 4) continue;
+        const top = cellTop(I, run[0].x0, run[0].x1, ln.y0, Math.min(...run.map(p => p.h))), hh = ln.y0 - top;
+        if (hh < I.H * .008 || hh > w0 * 2.5) continue;                                                   // a box, not a tall column
+        if (run.some(p => inkIn(I, p.x0 + 3, top + 3, p.x1 - 3, ln.y0 - 3) > .006)) continue;             // something is written in them
+        run.forEach(p => used.add(p));
+        push({ x0: toV(run[0].x0) + 1, x1: toV(run[run.length - 1].x1) - 1, y0: toV(top) + 1, y1: toV(ln.y0) - 1, kind: 'cell', sub: null, label: '', rtl: pageRtl, fh: 0, empty: true,
+          comb: run.map(p => [toV(p.x0), toV(p.x1)]) });
+      }
+      return used;
+    };
     for (const ln of strokes(I)) {
-      for (const pc of pieces(I, ln)) {
+      const pcs = pieces(I, ln), inComb = combsOf(pcs, ln);
+      for (const pc of pcs) {
+        if (inComb.has(pc)) continue;
         const len = pc.x1 - pc.x0; if (len < I.W * .035) continue;
         if (pc.cell) {
           // a table cell: the rule above it is where the vertical rules start
@@ -704,7 +725,31 @@ function fitCell(a, f, P) {
   const [l, tp] = toCss(P, a.x, a.y); el.style.left = l + 'px'; el.style.top = tp + 'px';
   const tx = el.querySelector('.tx'); if (tx) { tx.style.width = a.w * S.zoom + 'px'; tx.style.fontSize = a.size * S.zoom + 'px'; tx.style.resize = 'none'; tx.dir = rtl ? 'rtl' : 'ltr'; tx.style.textAlign = rtl ? 'right' : 'left'; }
 }
+/* 6.10.22: a row of boxes: one text item per character, in the middle of its box. Hebrew letters start at the
+   right box; digits and Latin letters keep their order and stand at the start of the row (right on a Hebrew form).
+   What does not fit the boxes is left out. Every character is an ordinary text item, so saving, printing and
+   moving work as for any text. */
+function combWrite(t, v) {
+  const P = S.pages[t.page], vp1 = P.page.getViewport({ scale: 1 });
+  if (!(t.combIds || []).length) { t.hist = S.hist.length; snapshot(); }
+  const old = new Set(t.combIds || []); S.anns = S.anns.filter(a => !old.has(a.id));
+  t.combText = String(v || ''); t.combIds = [];
+  const ch = [...t.combText.replace(/\s+/g, '')], n = t.comb.length, m = Math.min(ch.length, n);
+  const heb = ch.some(c => RTL_CH.test(c));
+  const size = Math.round(clamp(Math.min(t.y1 - t.y0, (t.comb[0][1] - t.comb[0][0]) * 1.25) * .7, 6, 14) * 2) / 2;
+  const font = S.textFont, color = (S.color && S.color.text) || '#1C2333';
+  meas.font = `400 ${size}px ${typeof cssFont === 'function' ? cssFont(font) : 'Arial'}`;
+  for (let i = 0; i < m; i++) {
+    const [b0, b1] = t.comb[heb ? n - 1 - i : t.rtl ? n - m + i : i], w = Math.max(2, meas.measureText(ch[i]).width);
+    const pt = vp1.convertToPdfPoint((b0 + b1) / 2 - w / 2, (t.y0 + t.y1) / 2 - size * 1.35 / 2);
+    const a = { id: S.nextId++, type: 'text', page: t.page, x: pt[0], y: pt[1], w, size, color, text: ch[i], font, bold: false, comb: true };
+    S.anns.push(a); t.combIds.push(a.id);
+  }
+  t.ann = t.combIds[0] || null; t.over = ch.length > n;
+  setDirty(true); drawAnns(P);
+}
 function textAt(t, text) {
+  if (t.comb) { combWrite(t, text); return annOf(t) || { id: null }; }
   const P = S.pages[t.page], vp1 = P.page.getViewport({ scale: 1 }), size = sizeFor(t);
   // the first line's letters stand on the line (or in the middle of a table cell)
   const top = t.kind === 'cell' ? t.y0 + Math.max(1, ((t.y1 - t.y0) - size * 1.35) / 2) : t.y1 - 1.5 - size * 1.08;
@@ -739,7 +784,7 @@ function sigInto(t) {
   if (sigs.length) { if (t.ann) dropAnn(t); imgAt(t, sigs[0].src, sigs[0].ratio, true); return true; }
   F.sigFor = t; openSig(); return false;
 }
-function dropAnn(t) { const a = annOf(t); if (a) t.was = a.id; t.ann = null; /* 6.10.14: ל-Ctrl+Z */ if (a && typeof removeAnn === 'function') removeAnn(a.id); }
+function dropAnn(t) { if (t.comb) { if ((t.combIds || []).length) combWrite(t, ''); t.ann = null; return; } const a = annOf(t); if (a) t.was = a.id; t.ann = null; /* 6.10.14: ל-Ctrl+Z */ if (a && typeof removeAnn === 'function') removeAnn(a.id); }
 
 function act(t) {
   if (F.doc !== S.doc || !F.list.includes(t)) return;   // a place of a file that is no longer the one on screen
@@ -802,6 +847,13 @@ function lensDraw() {
   const a = annOf(t);
   // the field itself, lightly marked
   g.fillStyle = 'rgba(255,216,77,.28)'; g.fillRect(X(t.x0), Y(t.y0), (t.x1 - t.x0) * k, (t.y1 - t.y0) * k);
+  if (t.comb) { // every character in its own box
+    const vp1 = S.pages[t.page].page.getViewport({ scale: 1 });
+    for (const id of t.combIds || []) { const b = S.anns.find(x => x.id === id); if (!b) continue; const [bx, by] = vp1.convertToViewportPoint(b.x, b.y);
+      g.font = `400 ${b.size * k}px ${typeof cssFont === 'function' ? cssFont(b.font) : 'Arial'}`; g.fillStyle = b.color; g.textAlign = 'left'; g.direction = 'ltr'; g.textBaseline = 'alphabetic';
+      g.fillText(b.text, X(bx), Y(by + b.size * 1.08)); }
+    return;
+  }
   if (!a || a.type !== 'text' || !String(a.text || '').trim()) return;
   const size = a.size, f = a.fz || {};
   const fs = [...a.text].find(ch => RTL_CH.test(ch) || LTR_CH.test(ch)), rtl = fs ? RTL_CH.test(fs) : f.rtl;
@@ -814,7 +866,7 @@ function openPanel(t) {
   F.cur = t; const l = L(), P = S.pages[t.page];
   let a = annOf(t);
   const isText = !(a && a.type === 'img');
-  if (isText && !a) a = textAt(t, '');
+  if (isText && !a && !t.comb) a = textAt(t, '');
   const nm = kindName(t);
   pnl.querySelector('.ttl').textContent = nm;
   // 6.9.7: the words of the place are always shown: a short label beside the title, a long question in full under it
@@ -838,12 +890,12 @@ function openPanel(t) {
   if (kd === 'date') chip(l.today + ': ' + new Date().toLocaleDateString('he-IL'), () => { ta.value = new Date().toLocaleDateString('he-IL'); sync(); ta.focus(); }, 'sun');
   // 6.2: the Hebrew date too (school and community forms often ask for it)
   { const hd = kd === 'date' && window.SIMAN_HEBDATE ? SIMAN_HEBDATE() : ''; if (hd) chip('תאריך עברי: ' + hd, () => { ta.value = hd; sync(); ta.focus(); }); }
-  if (isText && (t.kind === 'sig' || (t.kind === 'cell' && !t.area) || kd === 'sig')) chip('✍ ' + l.asSig, () => { dropAnn(t); if (sigInto(t)) openPanel(t); paint(P); bar(); });
+  if (isText && !t.comb && (t.kind === 'sig' || (t.kind === 'cell' && !t.area) || kd === 'sig')) chip('✍ ' + l.asSig, () => { dropAnn(t); if (sigInto(t)) openPanel(t); paint(P); bar(); });
   if (!isText) chip('✍ ' + l.otherSig, () => { dropAnn(t); F.sigFor = t; closePanel(true); openSig(); });
-  if (isText && ((t.kind === 'cell' && !t.area) || (t.x1 - t.x0) < 60)) chip(l.asV, () => { dropAnn(t); imgAt(t, CHECK || (CHECK = checkSrc()), 1, false); paint(P); bar(); closePanel(true); next(); });
+  if (isText && !t.comb && ((t.kind === 'cell' && !t.area) || (t.x1 - t.x0) < 60)) chip(l.asV, () => { dropAnn(t); imgAt(t, CHECK || (CHECK = checkSrc()), 1, false); paint(P); bar(); closePanel(true); next(); });
   if (!isText) chip(l.asText, () => { dropAnn(t); openPanel(t); paint(P); });
   ta.hidden = !isText;
-  if (isText) { ta.value = a.text || ''; ta.placeholder = l.ph; ta.dir = 'auto'; ta.inputMode = kd === 'id' ? 'numeric' : kd === 'phone' ? 'tel' : kd === 'email' ? 'email' : 'text'; }
+  if (isText) { ta.value = t.comb ? t.combText || '' : a.text || ''; ta.placeholder = l.ph; ta.dir = 'auto'; ta.inputMode = kd === 'id' ? 'numeric' : kd === 'phone' ? 'tel' : kd === 'email' ? 'email' : 'text'; }
   memShow(isText ? kd : null);
   checkNow();
   // (6.9.9, on a computer: the card goes to the corner away from the place)
@@ -856,14 +908,15 @@ function openPanel(t) {
 function sync() {
   /* 6.10.14: בחלון שבין מעבר לשונית ל-ensure, F.cur שייך לקובץ הקודם: לא מחפשים את המזהה שלו בהערות של הקובץ החדש */
   if (F.doc !== S.doc) return;
-  const t = F.cur, a = t && annOf(t); if (!a || a.type !== 'text') return;
+  const t = F.cur; if (t && t.comb) { combWrite(t, ta.value); grow(); pnl.querySelector('[data-a=del]').hidden = !ta.value; checkNow(); memShow(kindOfCur()); paint(S.pages[t.page]); bar(); return; }
+  const a = t && annOf(t); if (!a || a.type !== 'text') return;
   a.text = ta.value; setDirty(true); fit(a);
   const tx = (S.pages[a.page] ? S.pages[a.page].tl : document).querySelector(`.tw[data-id="${a.id}"] .tx`); if (tx && tx.textContent !== a.text) tx.textContent = a.text;
   grow(); pnl.querySelector('[data-a=del]').hidden = !a.text; lensDraw(); checkNow(); memShow(kindOfCur());
 }
 const kindOfCur = () => { const t = F.cur; return t ? (t.kind === 'cell' ? t.sub : t.kind) : null; };
 // a gentle note under the box (an ID whose check digit is wrong, a short phone number); it never blocks
-function checkNow() { const an = F.cur && annOf(F.cur), w = pnl.querySelector('.warn'), m = an && an.fz && an.fz.over ? LZ2().over : warnFor(kindOfCur(), ta.value); w.textContent = m; w.hidden = !m || ta.hidden; }
+function checkNow() { const an = F.cur && annOf(F.cur), w = pnl.querySelector('.warn'), m = (an && an.fz && an.fz.over) || (F.cur && F.cur.comb && F.cur.over) ? LZ2().over : warnFor(kindOfCur(), ta.value); w.textContent = m; w.hidden = !m || ta.hidden; }
 // what was typed in this kind of place before (only on this device): one tap fills it
 function memShow(kd) {
   const box = pnl.querySelector('.mem'); box.innerHTML = '';
@@ -877,7 +930,7 @@ function memShow(kd) {
     b.onclick = () => { ta.value = v; sync(); ta.focus(); }; box.append(b); }
 }
 // the value is remembered when the place is left
-function remember(t) { const a = t && annOf(t); if (!a || a.type !== 'text') return; const kd = t.kind === 'cell' ? t.sub : t.kind; memPut(kd, a.text); }
+function remember(t) { const a = t && annOf(t); if (!a || a.type !== 'text') return; const kd = t.kind === 'cell' ? t.sub : t.kind; memPut(kd, t.comb ? t.combText : a.text); }
 ta.addEventListener('input', sync);
 ta.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { if (F.cur && F.cur.area) return; e.preventDefault(); next(); }   // in a box for a few lines Enter is a new line
@@ -1015,7 +1068,7 @@ async function autoFill() {
     // (6.9.8: today's date only where the form asks for the date of filling or signing, not "תאריך העלייה" or "בתאריך:")
     let v = kd === 'date' && !/לידה|birth/i.test(lb) ? (TODAY_RE.test(cleanLabel(lb)) ? new Date().toLocaleDateString('he-IL') : '') : valueFor(p, t);
     if (!v) continue;
-    const a = textAt(t, v); ids.push(a.id); n++;
+    const a = textAt(t, v); ids.push(...(t.comb ? t.combIds : [a.id])); n++;
   }
   S.pages.forEach(P => { drawAnns(P); paint(P); }); bar();
   if (!n) { toast(noKid ? 'הטופס מבקש פרטים של ילד/ה או תלמיד/ה. מוסיפים אותם ב"👤 הפרטים שלי" (בן משפחה ← ילד/ה), ואז המילוי האוטומטי ימלא אותם' : 'לא נמצאו מקומות שאפשר למלא מהפרטים שלך. אפשר להוסיף פרטים ב"👤 הפרטים שלי"'); return; }
